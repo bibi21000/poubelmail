@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>poubelmail</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #6b7385; --line: #e1e4ea;
+    --accent: #2f6fed; --accent-soft: #e8f0ff; --danger: #c93b3b; --danger-soft: #fdecec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171d; --panel: #1c2028; --text: #e6e9f0; --muted: #8b93a6; --line: #2c323e;
+      --accent: #6c9bff; --accent-soft: #223152; --danger: #ff7b7b; --danger-soft: #3a2326;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--text);
+         height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 16px;
+           background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  header .grow { flex: 1; }
+  header .status { color: var(--muted); font-size: 12px; }
+  input[type=text] { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px;
+                     background: var(--bg); color: var(--text); min-width: 0; }
+  button { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
+           background: var(--panel); color: var(--text); }
+  button:hover { border-color: var(--accent); }
+  button.danger { color: var(--danger); }
+  main { flex: 1; display: grid; grid-template-columns: 220px 340px 1fr; min-height: 0; }
+  section { border-right: 1px solid var(--line); background: var(--panel); overflow: auto; min-height: 0; }
+  section:last-child { border-right: 0; }
+  .toolbar { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line);
+             position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .toolbar input { flex: 1; }
+  .item { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .item:hover { background: var(--bg); }
+  .item.active { background: var(--accent-soft); }
+  .item .row { display: flex; justify-content: space-between; gap: 8px; }
+  .item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { background: var(--accent-soft); color: var(--accent); border-radius: 10px;
+           padding: 0 7px; font-size: 12px; }
+  .meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag-rejected { background: var(--danger-soft); color: var(--danger); border-radius: 4px;
+                  padding: 0 5px; font-size: 11px; margin-right: 4px; }
+  .empty { padding: 24px; color: var(--muted); text-align: center; }
+  #detail { padding: 0; }
+  #detail .head { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  #detail h2 { margin: 0 0 6px; font-size: 17px; }
+  .tabs { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); }
+  .tab { padding: 6px 12px; border: 1px solid transparent; border-bottom: 0; cursor: pointer;
+         border-radius: 6px 6px 0 0; color: var(--muted); }
+  .tab.active { border-color: var(--line); background: var(--bg); color: var(--text); }
+  .body { padding: 16px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 ui-monospace, monospace; }
+  iframe { width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  table.headers { border-collapse: collapse; width: 100%; }
+  table.headers td { padding: 3px 8px 3px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+  table.headers td:first-child { color: var(--muted); white-space: nowrap; }
+  ul.attachments { list-style: none; padding: 0; margin: 0; }
+  ul.attachments li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text);
+           padding: 0; width: min(520px, 94vw); }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  dialog .dlg-head { display: flex; justify-content: space-between; align-items: center;
+                     padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  dialog h2 { margin: 0; font-size: 16px; }
+  dialog .dlg-body { padding: 16px; }
+  dialog .note { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+  .pill { border-radius: 10px; padding: 0 8px; font-size: 12px; }
+  .pill.on { background: var(--accent-soft); color: var(--accent); }
+  .pill.off { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+  table.auths { border-collapse: collapse; width: 100%; margin-bottom: 14px; }
+  table.auths td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.auths td.actions { text-align: right; white-space: nowrap; }
+  form.auth-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+  form.auth-form .error { grid-column: 1 / -1; color: var(--danger); font-size: 12.5px; min-height: 1em; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>poubelmail</h1>
+  <span class="status" id="status"></span>
+  <span class="grow"></span>
+  <button id="auths-btn" title="Manage the SMTP credentials">SMTP auth</button>
+  <label class="status"><input type="checkbox" id="auto" checked> auto-refresh</label>
+</header>
+<main>
+  <section id="boxes"></section>
+  <section id="messages"></section>
+  <section id="detail"><div class="empty">Select a message.</div></section>
+</main>
+<dialog id="auths-dialog">
+  <div class="dlg-head"><h2>SMTP authentication</h2><button id="auths-close">Close</button></div>
+  <div class="dlg-body">
+    <p class="note" id="auths-mode"></p>
+    <div id="auths-list"></div>
+    <form class="auth-form" id="auth-form" autocomplete="off">
+      <input type="text" id="auth-user" placeholder="username" required>
+      <input type="text" id="auth-pass" placeholder="password" required>
+      <button type="submit" id="auth-submit">Save</button>
+      <div class="error" id="auth-error"></div>
+    </form>
+    <p class="note">Saving an existing username changes its password. Passwords are stored in clear text and are never shown.</p>
+  </div>
+</dialog>
+<script>
+"use strict";
+const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [] };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.json();
+};
+const fmtDate = (iso) => new Date(iso).toLocaleString();
+const boxUrl = (box) => "/api/boxes/" + encodeURIComponent(box);
+
+async function loadBoxes() {
+  state.boxes = await api("/api/boxes");
+  const el = $("boxes");
+  el.innerHTML = '<div class="toolbar"><input type="text" id="newbox" placeholder="open a mailbox…"><button id="open">Go</button></div>' +
+    (state.boxes.map((b) =>
+      `<div class="item ${b.name === state.box ? "active" : ""}" data-box="${esc(b.name)}">
+         <div class="row"><span class="name">${esc(b.name)}</span><span class="badge">${b.count}</span></div>
+         <div class="meta">${b.last_received ? fmtDate(b.last_received) : "empty"}</div></div>`).join("")
+    || '<div class="empty">No mailbox yet.<br>Send a mail to <code>anything@localhost</code>.</div>');
+  const go = () => { const v = $("newbox").value.trim().toLowerCase().split("@")[0]; if (v) selectBox(v); };
+  $("open").onclick = go;
+  $("newbox").onkeydown = (e) => { if (e.key === "Enter") go(); };
+  el.querySelectorAll(".item").forEach((n) => (n.onclick = () => selectBox(n.dataset.box)));
+}
+
+async function loadMessages() {
+  const el = $("messages");
+  if (!state.box) { el.innerHTML = '<div class="empty">Select a mailbox.</div>'; return; }
+  const qs = state.q ? "?q=" + encodeURIComponent(state.q) : "";
+  const data = await api(boxUrl(state.box) + qs);
+  state.messages = data.messages;
+  el.innerHTML = `<div class="toolbar"><input type="text" id="search" placeholder="search text…" value="${esc(state.q)}">
+      <button class="danger" id="clear" title="Delete all messages of this mailbox">Clear</button></div>` +
+    (data.messages.map((m) =>
+      `<div class="item ${m.id === state.id ? "active" : ""}" data-id="${m.id}">
+         <div class="row"><span class="name">${m.kind === "rejected" ? '<span class="tag-rejected">rejected</span>' : ""}${esc(m.subject) || "(no subject)"}</span></div>
+         <div class="meta">${esc(m.from || m.mail_from || "<>")}</div>
+         <div class="meta">${fmtDate(m.received_at)}</div></div>`).join("")
+    || '<div class="empty">No message.</div>');
+  const search = $("search");
+  search.onkeydown = (e) => { if (e.key === "Enter") { state.q = search.value.trim(); loadMessages(); } };
+  $("clear").onclick = async () => {
+    if (confirm(`Delete all messages of "${state.box}"?`)) {
+      await api(boxUrl(state.box), { method: "DELETE" }); state.id = null; refresh(true);
+    }
+  };
+  el.querySelectorAll(".item").forEach((n) => (n.onclick = () => selectMessage(Number(n.dataset.id))));
+}
+
+async function loadDetail() {
+  const el = $("detail");
+  if (!state.id) { el.innerHTML = '<div class="empty">Select a message.</div>'; return; }
+  let m;
+  try { m = await api(boxUrl(state.box) + "/id/" + state.id); }
+  catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const base = boxUrl(state.box) + "/id/" + m.id;
+  const tabs = ["text", "html", "headers", "attachments", "raw"];
+  if (!tabs.includes(state.tab)) state.tab = "text";
+  let body = "";
+  if (state.tab === "text") body = `<pre>${esc(m.text) || "(no text part)"}</pre>`;
+  else if (state.tab === "html") body = m.html ? '<iframe sandbox id="frame"></iframe>' : '<div class="empty">No HTML part.</div>';
+  else if (state.tab === "headers") body = '<table class="headers">' + m.headers.map((h) => `<tr><td>${esc(h.name)}</td><td>${esc(h.value)}</td></tr>`).join("") + "</table>";
+  else if (state.tab === "attachments") body = m.attachments.length ? '<ul class="attachments">' + m.attachments.map((a) => `<li><a href="${base}/attachment/${a.index}">${esc(a.filename)}</a> <span class="meta">${esc(a.content_type)} · ${a.size} bytes</span></li>`).join("") + "</ul>" : '<div class="empty">No attachment.</div>';
+  else body = `<pre>${esc(m.raw)}</pre>`;
+  el.innerHTML = `<div class="head"><h2>${esc(m.subject) || "(no subject)"}</h2>
+      <div class="meta">From: ${esc(m.from || m.mail_from)} · To: ${esc(m.to || m.rcpt_to)}</div>
+      <div class="meta">${fmtDate(m.received_at)} · ${m.size} bytes · envelope: ${esc(m.mail_from || "<>")} → ${esc(m.rcpt_tos.join(", "))}</div>
+      ${m.kind === "rejected" ? `<div class="meta"><span class="tag-rejected">rejected</span>${esc(m.smtp_reply)}</div>` : ""}
+      <div style="margin-top:8px"><a href="${base}?format=raw" download="message-${m.id}.eml">Download .eml</a>
+      · <button class="danger" id="del">Delete</button></div></div>
+    <div class="tabs">${tabs.map((t) => `<div class="tab ${t === state.tab ? "active" : ""}" data-tab="${t}">${t}${t === "attachments" ? " (" + m.attachments.length + ")" : ""}</div>`).join("")}</div>
+    <div class="body">${body}</div>`;
+  if (state.tab === "html" && m.html) $("frame").srcdoc = m.html;
+  el.querySelectorAll(".tab").forEach((n) => (n.onclick = () => { state.tab = n.dataset.tab; loadDetail(); }));
+  $("del").onclick = async () => { await api(base, { method: "DELETE" }); state.id = null; refresh(true); };
+}
+
+function selectBox(box) { state.box = box; state.id = null; state.q = ""; refresh(true); }
+function selectMessage(id) { state.id = id; loadMessages(); loadDetail(); }
+
+async function refresh(full) {
+  try {
+    await loadBoxes();
+    await loadMessages();
+    if (full) await loadDetail();
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) { $("status").textContent = "error: " + e.message; }
+}
+
+// ---- SMTP credentials ----
+async function loadAuths() {
+  const data = await api("/api/auths");
+  $("auths-mode").innerHTML = (data.auth_required
+    ? '<span class="pill on">required</span> Clients must authenticate before sending.'
+    : '<span class="pill off">optional</span> Clients may send without authenticating; credentials they present are checked.')
+    + " This mode is set when the server starts (<code>--auth-required</code>).";
+  $("auths-list").innerHTML = data.auths.length
+    ? '<table class="auths">' + data.auths.map((a) =>
+        `<tr><td><strong>${esc(a.username)}</strong><div class="meta">created ${fmtDate(a.created_at)}</div></td>
+         <td class="actions"><button data-act="pw" data-user="${esc(a.username)}">Change password</button>
+         <button class="danger" data-act="del" data-user="${esc(a.username)}">Delete</button></td></tr>`).join("") + "</table>"
+    : '<div class="empty">No credentials yet.</div>';
+  $("auths-list").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+    const user = b.dataset.user;
+    if (b.dataset.act === "pw") { $("auth-user").value = user; $("auth-pass").value = ""; $("auth-pass").focus(); return; }
+    if (!confirm(`Delete the credentials of "${user}"?`)) return;
+    try { await api("/api/auths/" + encodeURIComponent(user), { method: "DELETE" }); await loadAuths(); }
+    catch (e) { $("auth-error").textContent = e.message; }
+  }));
+}
+
+async function openAuths() {
+  $("auth-error").textContent = "";
+  try { await loadAuths(); } catch (e) { $("auth-error").textContent = e.message; }
+  $("auths-dialog").showModal();
+}
+
+$("auths-btn").onclick = openAuths;
+$("auths-close").onclick = () => $("auths-dialog").close();
+$("auth-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("auth-error").textContent = "";
+  try {
+    await api("/api/auths", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("auth-user").value.trim(), password: $("auth-pass").value }) });
+    $("auth-user").value = ""; $("auth-pass").value = "";
+    await loadAuths();
+  } catch (e) { $("auth-error").textContent = e.message; }
+};
+
+refresh(true);
+setInterval(() => { if ($("auto").checked && document.activeElement?.tagName !== "INPUT") refresh(false); }, 3000);
+</script>
+</body>
+</html>

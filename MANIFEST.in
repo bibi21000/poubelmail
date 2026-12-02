@@ -1,0 +1,6 @@
+# Files of the source distribution that setuptools does not pick up by itself.
+include Makefile Dockerfile .dockerignore
+recursive-include docs *.md
+recursive-include contrib *
+recursive-include tests *.py
+global-exclude __pycache__ *.py[cod]

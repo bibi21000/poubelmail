@@ -1,0 +1,266 @@
+"""Command line interface (click)."""
+
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+
+import click
+
+from poubelmail import __version__
+from poubelmail.config import (
+    DEFAULT_DB_PATH,
+    DEFAULT_HOST,
+    DEFAULT_MAX_MESSAGES,
+    DEFAULT_MAX_SIZE,
+    DEFAULT_RETENTION_DAYS,
+    DEFAULT_SMTP_PORT,
+    DEFAULT_WEB_PORT,
+    ServerConfig,
+    parse_size,
+)
+from poubelmail.smtp import SmtpServer
+from poubelmail.storage import Storage
+from poubelmail.web import WebServer
+
+
+class SizeType(click.ParamType):
+    """A size such as ``100k``, ``1M`` or a plain number of bytes."""
+
+    name = "size"
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, int):
+            return value
+        try:
+            return parse_size(value)
+        except ValueError as exc:
+            self.fail(str(exc), param, ctx)
+
+
+class AuthType(click.ParamType):
+    """Credentials written as ``user:password``."""
+
+    name = "user:password"
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, tuple):
+            return value
+        user, sep, password = str(value).partition(":")
+        if not sep or not user or not password:
+            self.fail("expected the form user:password", param, ctx)
+        return user, password
+
+
+SIZE = SizeType()
+AUTH = AuthType()
+
+
+class Server:
+    """The whole poubelmail server: storage + SMTP listener + web/API listener."""
+
+    def __init__(self, config: ServerConfig) -> None:
+        self.config = config
+        self.storage = Storage(
+            config.db_path,
+            retention_days=config.retention_days,
+            max_messages=config.max_messages,
+        )
+        for username, password in config.auth_users.items():
+            self.storage.set_auth(username, password)
+        self.smtp = SmtpServer(self.storage, config)
+        self.web = WebServer(self.storage, config)
+
+    def start(self) -> None:
+        self.storage.purge()
+        self.web.start()
+        try:
+            self.smtp.start()
+        except Exception:
+            self.web.stop()
+            raise
+
+    def stop(self) -> None:
+        self.smtp.stop()
+        self.web.stop()
+        self.storage.close()
+
+    def __enter__(self) -> Server:
+        self.start()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.stop()
+
+
+@click.command(context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 100})
+@click.option(
+    "--host",
+    default=DEFAULT_HOST,
+    show_default=True,
+    envvar="POUBELMAIL_HOST",
+    help="Address to listen on (use 0.0.0.0 to accept remote connections).",
+)
+@click.option(
+    "--smtp-port",
+    default=DEFAULT_SMTP_PORT,
+    show_default=True,
+    type=click.IntRange(0, 65535),
+    envvar="POUBELMAIL_SMTP_PORT",
+    help="SMTP listening port.",
+)
+@click.option(
+    "--web-port",
+    default=DEFAULT_WEB_PORT,
+    show_default=True,
+    type=click.IntRange(0, 65535),
+    envvar="POUBELMAIL_WEB_PORT",
+    help="Web UI and REST API listening port.",
+)
+@click.option(
+    "--db",
+    "db_path",
+    default=DEFAULT_DB_PATH,
+    show_default=True,
+    envvar="POUBELMAIL_DB",
+    help="Path of the SQLite database.",
+)
+@click.option(
+    "--retention-days",
+    default=DEFAULT_RETENTION_DAYS,
+    show_default=True,
+    type=click.FloatRange(min=0),
+    envvar="POUBELMAIL_RETENTION_DAYS",
+    help="Delete messages older than this (0 = keep forever).",
+)
+@click.option(
+    "--max-messages",
+    default=DEFAULT_MAX_MESSAGES,
+    show_default=True,
+    type=click.IntRange(min=0),
+    envvar="POUBELMAIL_MAX_MESSAGES",
+    help="Maximum number of stored messages (0 = unlimited).",
+)
+@click.option(
+    "--max-size",
+    default=str(DEFAULT_MAX_SIZE),
+    show_default=True,
+    type=SIZE,
+    envvar="POUBELMAIL_MAX_SIZE",
+    help="Default maximum message size, e.g. 100k or 1M (can be overridden per user with the API).",
+)
+@click.option(
+    "--hostname",
+    default=None,
+    envvar="POUBELMAIL_HOSTNAME",
+    help="Host name announced in the SMTP banner (default: the machine name).",
+)
+@click.option(
+    "--auth-required/--no-auth-required",
+    default=False,
+    show_default=True,
+    envvar="POUBELMAIL_AUTH_REQUIRED",
+    help="Require SMTP authentication (AUTH PLAIN/LOGIN).",
+)
+@click.option(
+    "--auth",
+    "auth_users",
+    multiple=True,
+    type=AUTH,
+    envvar="POUBELMAIL_AUTH",
+    show_envvar=True,
+    help="SMTP credentials as user:password (repeatable; in the env var, space separated).",
+)
+@click.option(
+    "--tls-cert",
+    type=click.Path(exists=True, dir_okay=False),
+    envvar="POUBELMAIL_TLS_CERT",
+    help="TLS certificate (PEM); enables STARTTLS together with --tls-key.",
+)
+@click.option(
+    "--tls-key",
+    type=click.Path(exists=True, dir_okay=False),
+    envvar="POUBELMAIL_TLS_KEY",
+    help="TLS private key (PEM).",
+)
+@click.option(
+    "--log-level",
+    default="info",
+    show_default=True,
+    envvar="POUBELMAIL_LOG_LEVEL",
+    type=click.Choice(["debug", "info", "warning", "error"], case_sensitive=False),
+    help="Logging verbosity.",
+)
+@click.version_option(__version__, prog_name="poubelmail")
+def cli(
+    host,
+    smtp_port,
+    web_port,
+    db_path,
+    retention_days,
+    max_messages,
+    max_size,
+    hostname,
+    auth_required,
+    auth_users,
+    tls_cert,
+    tls_key,
+    log_level,
+) -> None:
+    """Run poubelmail: a local disposable mailbox server for testing email sending.
+
+    \b
+    Any recipient address is accepted and stored in the mailbox named after its
+    local part (the domain is ignored). Special mailboxes simulate failures:
+      notexist*   rejected: user unknown (550)
+      boxfull*    rejected: mailbox full (552)
+      errorXXX*   rejected with the SMTP error XXX (e.g. error451)
+    The envelope of a rejected message is stored in the sender's mailbox.
+    """
+    logging.basicConfig(
+        level=log_level.upper(), format="%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+    )
+    if bool(tls_cert) != bool(tls_key):
+        raise click.UsageError("--tls-cert and --tls-key must be used together")
+    config = ServerConfig(
+        host=host,
+        smtp_port=smtp_port,
+        web_port=web_port,
+        db_path=db_path,
+        retention_days=retention_days,
+        max_messages=max_messages,
+        max_size=max_size,
+        hostname=hostname,
+        auth_required=auth_required,
+        auth_users=dict(auth_users),
+        tls_cert=tls_cert,
+        tls_key=tls_key,
+    )
+    if auth_required and not auth_users:
+        click.echo(
+            "warning: --auth-required without --auth: create credentials with POST /api/auths",
+            err=True,
+        )
+
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    try:
+        server = Server(config)
+        server.start()
+    except OSError as exc:
+        raise click.ClickException(f"cannot start the server: {exc}") from exc
+    click.echo(
+        f"poubelmail {__version__}: SMTP {host}:{smtp_port} | "
+        f"web http://{host}:{web_port} | db {db_path}"
+    )
+    try:
+        stop.wait()
+    finally:
+        click.echo("shutting down...")
+        server.stop()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    cli()

@@ -1,0 +1,367 @@
+"""SMTP behaviour: delivery, special users, limits, authentication, protocol fidelity."""
+
+from __future__ import annotations
+
+import smtplib
+import socket
+
+import pytest
+
+from conftest import make_message
+from poubelmail_client import PoubelmailClient
+
+
+def body_of(size: int) -> str:
+    """A message of about ``size`` bytes made of short lines (SMTP lines are limited to 1000)."""
+    line = "x" * 70 + "\r\n"
+    return "Subject: big\r\n\r\n" + line * (size // len(line))
+
+
+def raw_dialog(port: int, *lines: str, full: bool = False) -> list[str]:
+    """Send raw SMTP lines and return one reply per line (the greeting excluded).
+
+    A multi-line reply (such as the EHLO one) is reduced to its last line, unless ``full`` is
+    true: then every reply line is returned.
+    """
+    replies: list[str] = []
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        reader = sock.makefile("rb")
+        reader.readline()  # greeting
+        for line in lines:
+            sock.sendall(line.encode() + b"\r\n")
+            while True:
+                reply = reader.readline().decode().rstrip()
+                if full or reply[3:4] != "-":
+                    replies.append(reply)
+                if reply[3:4] != "-":
+                    break
+    return replies
+
+
+class TestDelivery:
+    def test_message_is_stored_in_the_recipient_box(self, smtp, client):
+        smtp.send_message(make_message(subject="Welcome", to="alice@example.com"))
+        (message,) = client.wait_for_messages("alice", subject="Welcome", timeout=3)
+        assert message.text.strip() == "Hello, world!"
+        assert message.mail_from == "sender@example.org"
+        assert message.rcpt_to == "alice@example.com"
+
+    def test_box_is_the_lowercased_local_part_whatever_the_domain(self, smtp, client):
+        smtp.send_message(make_message(subject="One", to="Alice@One.com"))
+        smtp.send_message(make_message(subject="Two", to="alice@two.org"))
+        messages = client.list_messages("alice")
+        assert sorted(m.subject for m in messages) == ["One", "Two"]
+
+    def test_multiple_recipients_each_get_a_copy(self, smtp, client):
+        smtp.send_message(make_message(to=["alice@a.com", "bob@b.com", "carol@c.com"]))
+        for name in ("alice", "bob", "carol"):
+            (message,) = client.wait_for_messages(name, timeout=3)
+            assert message.rcpt_tos == ["alice@a.com", "bob@b.com", "carol@c.com"]
+
+    def test_recipients_of_the_same_box_get_a_single_copy(self, smtp, client):
+        smtp.send_message(make_message(to=["alice@a.com", "alice@b.com"]))
+        assert len(client.list_messages("alice")) == 1
+
+    def test_bcc_recipients_are_stored_too(self, smtp, client):
+        smtp.sendmail("s@x.org", ["bcc@x.org"], "Subject: Secret\r\n\r\nbody\r\n")
+        (message,) = client.wait_for_messages("bcc", timeout=3)
+        assert message.subject == "Secret"
+
+    def test_trace_headers_are_added(self, smtp, client):
+        smtp.send_message(make_message(subject="Trace"))
+        (message,) = client.wait_for_messages("alice", timeout=3)
+        assert message.header("Return-Path") == "<sender@example.org>"
+        assert "poubelmail.test" in message.header("Received")
+
+    def test_utf8_subject_and_body(self, smtp, client):
+        smtp.send_message(make_message(subject="Café ☕ résumé", body="Voilà — ça marche"))
+        (message,) = client.wait_for_messages("alice", timeout=3)
+        assert message.subject == "Café ☕ résumé"
+        assert "ça marche" in message.text
+
+    def test_dot_stuffing_is_reversed(self, smtp, client):
+        smtp.sendmail("s@x.org", ["dots@x.org"], "Subject: Dots\r\n\r\n.hidden\r\n..two\r\n")
+        (message,) = client.wait_for_messages("dots", timeout=3)
+        assert message.text.splitlines() == [".hidden", "..two"]
+
+    def test_postmaster_without_domain_is_accepted(self, server, client):
+        replies = raw_dialog(
+            server.config.smtp_port,
+            "EHLO t",
+            "MAIL FROM:<a@b.c>",
+            "RCPT TO:<postmaster>",
+            "DATA",
+            "Subject: pm\r\n\r\nx\r\n.",
+            "QUIT",
+        )
+        assert replies[-1].startswith("221")
+        assert client.list_messages("postmaster")
+
+    def test_null_sender_is_accepted(self, server, client):
+        replies = raw_dialog(
+            server.config.smtp_port,
+            "EHLO t",
+            "MAIL FROM:<>",
+            "RCPT TO:<bounce@x.org>",
+            "DATA",
+            "Subject: bounce\r\n\r\nx\r\n.",
+            "QUIT",
+        )
+        assert any(r.startswith("250 2.0.0 OK: queued") for r in replies)
+        (message,) = client.wait_for_messages("bounce", timeout=3)
+        assert message.mail_from == ""
+        assert message.header("Return-Path") == "<>"
+
+    def test_attachment_is_stored(self, smtp, client):
+        msg = make_message(attachment=("report.pdf", b"%PDF-data", "application/pdf"))
+        smtp.send_message(msg)
+        (message,) = client.wait_for_messages("alice", timeout=3)
+        assert [(a.filename, a.size) for a in message.attachments] == [("report.pdf", 9)]
+        assert client.get_attachment("alice", message.id, 0) == b"%PDF-data"
+
+
+class TestProtocolFidelity:
+    def test_sequence_errors(self, server):
+        port = server.config.smtp_port
+        assert raw_dialog(port, "MAIL FROM:<a@b.c>")[0].startswith("503")  # needs HELO/EHLO
+        replies = raw_dialog(port, "EHLO t", "RCPT TO:<a@b.c>", "DATA")
+        assert replies[-2].startswith("503")  # RCPT before MAIL
+        assert replies[-1].startswith("503")  # DATA before RCPT
+
+    def test_syntax_errors(self, server):
+        port = server.config.smtp_port
+        replies = raw_dialog(port, "EHLO t", "MAIL FROM:", "MAIL FROM:<a@b.c>", "RCPT TO:<>")
+        assert replies[1].startswith("501")
+        assert replies[-1].startswith("501")
+
+    def test_nested_mail_command_is_refused(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.c>", "MAIL FROM:<d@e.f>"
+        )
+        assert replies[-1].startswith("503")
+
+    def test_rset_clears_the_transaction(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.c>", "RSET", "RCPT TO:<x@y.z>"
+        )
+        assert replies[-2].startswith("250")
+        assert replies[-1].startswith("503")
+
+    def test_ehlo_advertises_size_and_auth(self, server):
+        replies = raw_dialog(server.config.smtp_port, "EHLO t", full=True)
+        assert any(r.startswith("250-SIZE 102400") for r in replies)
+        assert any("AUTH" in r for r in replies)
+
+    def test_unknown_command(self, server):
+        assert raw_dialog(server.config.smtp_port, "FOO")[0].startswith("500")
+
+    def test_noop_vrfy_and_quit(self, server):
+        replies = raw_dialog(server.config.smtp_port, "NOOP", "VRFY a@b.c", "QUIT")
+        assert replies[0].startswith("250")
+        assert replies[1][:3] in {"250", "252"}
+        assert replies[2].startswith("221")
+
+    def test_several_messages_on_one_connection(self, smtp, client):
+        for i in range(3):
+            smtp.send_message(make_message(subject=f"msg {i}"))
+        assert len(client.list_messages("alice")) == 3
+
+
+class TestSpecialUsers:
+    def test_notexist_user_is_rejected_with_550(self, smtp):
+        with pytest.raises(smtplib.SMTPRecipientsRefused) as info:
+            smtp.send_message(make_message(to="notexist-bob@example.com"))
+        code, text = info.value.recipients["notexist-bob@example.com"]
+        assert code == 550
+        assert b"User unknown" in text
+
+    def test_boxfull_user_is_rejected_with_552(self, smtp):
+        with pytest.raises(smtplib.SMTPRecipientsRefused) as info:
+            smtp.send_message(make_message(to="boxfull@example.com"))
+        code, text = info.value.recipients["boxfull@example.com"]
+        assert code == 552
+        assert b"Mailbox full" in text
+
+    @pytest.mark.parametrize("code", [421, 450, 451, 452, 503, 550, 554])
+    def test_error_user_returns_the_requested_code(self, smtp, code):
+        address = f"error{code}-test@example.com"
+        with pytest.raises(smtplib.SMTPRecipientsRefused) as info:
+            smtp.send_message(make_message(to=address))
+        assert info.value.recipients[address][0] == code
+
+    @pytest.mark.parametrize("name", ["error", "error99", "error250", "error999", "errorabc"])
+    def test_invalid_error_codes_are_regular_mailboxes(self, smtp, client, name):
+        smtp.send_message(make_message(subject="ok", to=f"{name}@example.com"))
+        assert len(client.list_messages(name)) == 1
+
+    def test_special_names_are_case_insensitive(self, smtp):
+        with pytest.raises(smtplib.SMTPRecipientsRefused):
+            smtp.send_message(make_message(to="NotExist@example.com"))
+
+    def test_rejection_is_recorded_in_the_sender_box(self, smtp, client):
+        with pytest.raises(smtplib.SMTPRecipientsRefused):
+            smtp.send_message(make_message(sender="Dev@app.test", to="notexist1@example.com"))
+        (record,) = client.list_messages("dev")
+        assert record.rejected
+        assert record.smtp_code == 550
+        assert record.rcpt_to == "notexist1@example.com"
+        assert record.mail_from == "Dev@app.test"
+        full = client.get_message("dev", record.id)
+        assert full.header("X-Poubelmail-Smtp-Code") == "550"
+        assert "User unknown" in full.text
+
+    def test_partial_rejection_delivers_to_valid_recipients(self, smtp, client):
+        refused = smtp.sendmail(
+            "dev@app.test",
+            ["alice@x.org", "notexist@x.org", "error451@x.org"],
+            "Subject: partial\r\n\r\nbody\r\n",
+        )
+        assert set(refused) == {"notexist@x.org", "error451@x.org"}
+        assert len(client.list_messages("alice", kind="message")) == 1
+        assert len(client.list_messages("dev", kind="rejected")) == 2
+
+    def test_all_recipients_rejected_means_no_data(self, smtp):
+        with pytest.raises(smtplib.SMTPRecipientsRefused):
+            smtp.sendmail("a@b.c", ["notexist@x.org"], "Subject: x\r\n\r\nx\r\n")
+
+    def test_rejection_with_null_sender_goes_to_mailer_daemon(self, server, client):
+        raw_dialog(server.config.smtp_port, "EHLO t", "MAIL FROM:<>", "RCPT TO:<notexist@x.org>")
+        assert client.list_messages("mailer-daemon", kind="rejected")
+
+
+class TestSizeLimits:
+    def test_message_above_the_default_limit_is_refused(self, make_server):
+        server = make_server(max_size=2048)
+        with (
+            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            pytest.raises(smtplib.SMTPResponseException) as info,
+        ):
+            smtp.sendmail("a@b.c", ["x@y.z"], body_of(5000))
+        assert info.value.smtp_code == 552
+
+    def test_declared_size_is_checked_at_mail_from(self, server):
+        replies = raw_dialog(server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.c> SIZE=999999999")
+        assert replies[-1].startswith("552")
+
+    def test_message_at_the_limit_is_accepted(self, smtp, client):
+        smtp.sendmail("a@b.c", ["big@y.z"], body_of(90_000))
+        assert client.list_messages("big")
+
+    def test_per_user_limit_below_the_default(self, smtp, client):
+        client.create_user("small", "1k")
+        # smtplib declares SIZE= in MAIL FROM, so the recipient is refused at RCPT time.
+        with pytest.raises(smtplib.SMTPRecipientsRefused) as info:
+            smtp.sendmail("a@b.c", ["small@y.z"], body_of(3000))
+        assert info.value.recipients["small@y.z"][0] == 552
+        assert not client.list_messages("small", kind="message")
+        # ...and the rejection is recorded in the sender's box
+        assert client.list_messages("a", kind="rejected")
+
+    def test_size_is_checked_after_data_when_it_was_not_declared(self, smtp, client):
+        client.create_user("small", "1k")
+        smtp.ehlo()
+        assert smtp.mail("a@b.c")[0] == 250  # no SIZE= parameter
+        assert smtp.rcpt("small@y.z")[0] == 250
+        code, text = smtp.data(body_of(3000))
+        assert code == 552
+        assert b"5.3.4" in text
+        assert not client.list_messages("small", kind="message")
+        assert client.list_messages("a", kind="rejected")
+
+    def test_per_user_limit_above_the_default(self, client):
+        client.create_user("large", "500k")
+        # a new connection sees the raised ceiling
+        with smtplib.SMTP("127.0.0.1", client.health()["smtp_port"]) as smtp:
+            smtp.sendmail("a@b.c", ["large@y.z"], body_of(200_000))
+        assert client.list_messages("large")
+
+    def test_declared_size_above_the_user_limit_is_rejected_at_rcpt(self, server, client):
+        client.create_user("tiny", 500)
+        replies = raw_dialog(
+            server.config.smtp_port,
+            "EHLO t",
+            "MAIL FROM:<a@b.c> SIZE=5000",
+            "RCPT TO:<tiny@y.z>",
+        )
+        assert replies[-1].startswith("552 5.3.4")
+
+    def test_too_big_for_one_recipient_refuses_the_whole_message(self, smtp, client):
+        client.create_user("small2", "1k")
+        smtp.ehlo()
+        smtp.mail("a@b.c")  # no SIZE= parameter, so the limits are only checked after DATA
+        assert smtp.rcpt("small2@y.z")[0] == 250
+        assert smtp.rcpt("other@y.z")[0] == 250
+        assert smtp.data(body_of(3000))[0] == 552
+        assert not client.list_messages("other")
+        assert not client.list_messages("small2", kind="message")
+
+    def test_declared_size_only_rejects_the_recipients_that_cannot_take_it(self, smtp, client):
+        client.create_user("small3", "1k")
+        refused = smtp.sendmail("a@b.c", ["small3@y.z", "other3@y.z"], body_of(3000))
+        assert set(refused) == {"small3@y.z"}
+        assert len(client.list_messages("other3", kind="message")) == 1
+
+
+class TestAuthentication:
+    def test_login_is_not_required_by_default(self, smtp, client):
+        smtp.send_message(make_message())
+        assert client.list_messages("alice")
+
+    def test_auth_required_rejects_anonymous_mail(self, make_server):
+        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            with pytest.raises(smtplib.SMTPSenderRefused) as info:
+                smtp.send_message(make_message())
+            assert info.value.smtp_code == 530
+
+    @pytest.mark.parametrize("mechanism", ["PLAIN", "LOGIN"])
+    def test_valid_credentials(self, make_server, mechanism):
+        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            smtp.ehlo()
+            smtp.user, smtp.password = "bob", "secret"
+            smtp.auth(mechanism, smtp.auth_plain if mechanism == "PLAIN" else smtp.auth_login)
+            smtp.send_message(make_message())
+        (message,) = client.wait_for_messages("alice", timeout=3)
+        assert message.header("Received").count("ESMTPA") == 1
+
+    def test_wrong_password(self, make_server):
+        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        with (
+            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            pytest.raises(smtplib.SMTPAuthenticationError) as info,
+        ):
+            smtp.login("bob", "nope")
+        assert info.value.smtp_code == 535
+
+    def test_credentials_created_through_the_api(self, make_server):
+        server = make_server(auth_required=True)
+        client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
+        with (
+            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            pytest.raises(smtplib.SMTPAuthenticationError),
+        ):
+            smtp.login("eve", "pw")
+        client.set_auth("eve", "pw")
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            smtp.login("eve", "pw")
+            smtp.send_message(make_message())
+        assert client.list_messages("alice")
+        client.delete_auth("eve")
+        with (
+            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            pytest.raises(smtplib.SMTPAuthenticationError),
+        ):
+            smtp.login("eve", "pw")
+
+    def test_optional_auth_still_validates_credentials(self, make_server):
+        server = make_server(auth_users={"bob": "secret"})
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            smtp.login("bob", "secret")
+            smtp.send_message(make_message())
+        with (
+            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            pytest.raises(smtplib.SMTPAuthenticationError),
+        ):
+            smtp.login("bob", "wrong")

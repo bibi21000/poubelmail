@@ -1,0 +1,354 @@
+"""HTTP side of poubelmail: REST API and web UI (Flask)."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from flask import Flask, Response, jsonify, request, send_file
+from werkzeug.serving import BaseWSGIServer, make_server
+
+from poubelmail import __version__
+from poubelmail.config import ServerConfig, parse_size
+from poubelmail.mailparse import ParsedMessage, parse_message
+from poubelmail.storage import Storage, StoredMessage, iso
+
+log = logging.getLogger("poubelmail.web")
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def parse_since(value: str) -> float:
+    """Parse a ``since`` value: an epoch timestamp or an ISO 8601 date/time (UTC by default)."""
+    value = value.strip()
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"invalid 'since' value: {value!r} (epoch or ISO 8601 expected)") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def summary_dict(message: StoredMessage) -> dict[str, Any]:
+    """The JSON representation of a message in a list."""
+    return {
+        "id": message.id,
+        "box": message.box,
+        "kind": message.kind,
+        "received_at": iso(message.received_at),
+        "timestamp": message.received_at,
+        "mail_from": message.mail_from,
+        "rcpt_to": message.rcpt_to,
+        "rcpt_tos": message.rcpt_tos,
+        "from": message.from_header,
+        "to": message.to_header,
+        "subject": message.subject,
+        "size": message.size,
+        "attachments": message.attachments,
+        "smtp_code": message.smtp_code,
+        "smtp_reply": message.smtp_reply,
+    }
+
+
+def detail_dict(message: StoredMessage, parsed: ParsedMessage) -> dict[str, Any]:
+    """The JSON representation of one message, with headers, bodies and attachments."""
+    data = summary_dict(message)
+    headers: dict[str, Any] = {}
+    for name, value in parsed.headers:
+        key = name.lower()
+        if key in headers:
+            if not isinstance(headers[key], list):
+                headers[key] = [headers[key]]
+            headers[key].append(value)
+        else:
+            headers[key] = value
+    data.update(
+        {
+            "headers": [{"name": name, "value": value} for name, value in parsed.headers],
+            "headers_map": headers,
+            "text": parsed.text,
+            "html": parsed.html,
+            "attachments": [
+                {
+                    "index": a.index,
+                    "filename": a.filename,
+                    "content_type": a.content_type,
+                    "size": a.size,
+                }
+                for a in parsed.attachments
+            ],
+            "raw": message.raw.decode("utf-8", "replace"),
+        }
+    )
+    return data
+
+
+def _error(status: int, message: str) -> tuple[Response, int]:
+    return jsonify({"error": message}), status
+
+
+def _json_body() -> dict[str, Any]:
+    body = request.get_json(silent=True)
+    if body is None:
+        body = request.form.to_dict()
+    return body if isinstance(body, dict) else {}
+
+
+def create_app(storage: Storage, config: ServerConfig) -> Flask:
+    """Build the Flask application."""
+    app = Flask(__name__)
+    app.json.sort_keys = False  # type: ignore[attr-defined]
+    app.json.ensure_ascii = False  # type: ignore[attr-defined]
+
+    def with_boxes(rule: str):
+        """Register a route under both ``/api/boxes/<box>`` (unambiguous) and ``/api/<box>``."""
+
+        def decorator(func):
+            app.route(f"/api/boxes/<box>{rule}", methods=func.methods)(func)
+            app.route(f"/api/<box>{rule}", methods=func.methods)(func)
+            return func
+
+        return decorator
+
+    # ------------------------------------------------------------------ UI / misc
+
+    @app.get("/")
+    def index() -> Response:
+        return send_file(STATIC_DIR / "index.html")
+
+    @app.get("/health")
+    def health():
+        return jsonify(
+            {
+                "status": "ok",
+                "version": __version__,
+                "messages": storage.count(),
+                "smtp_port": config.smtp_port,
+                "auth_required": config.auth_required,
+                "max_size": config.max_size,
+                "retention_days": config.retention_days,
+                "max_messages": config.max_messages,
+            }
+        )
+
+    # ------------------------------------------------------------------ boxes
+
+    @app.get("/api/boxes")
+    def list_boxes():
+        return jsonify(
+            [
+                {
+                    "name": box.name,
+                    "count": box.count,
+                    "last_received": iso(box.last_received) if box.last_received else None,
+                    "max_size": box.max_size,
+                }
+                for box in storage.list_boxes()
+            ]
+        )
+
+    def list_view(box: str):
+        box = box.lower()
+        try:
+            since = parse_since(request.args["since"]) if "since" in request.args else None
+            since_id = request.args.get("since_id", type=int)
+            limit = request.args.get("limit", type=int)
+        except ValueError as exc:
+            return _error(400, str(exc))
+        order = request.args.get("order", "desc").lower()
+        if order not in ("asc", "desc"):
+            return _error(400, "order must be 'asc' or 'desc'")
+        kind = request.args.get("kind")
+        if kind not in (None, "message", "rejected"):
+            return _error(400, "kind must be 'message' or 'rejected'")
+        messages = storage.list_messages(
+            box,
+            text=request.args.get("q"),
+            sender=request.args.get("from"),
+            to=request.args.get("to"),
+            subject=request.args.get("subject"),
+            kind=kind,
+            since=since,
+            since_id=since_id,
+            limit=limit,
+            newest_first=order == "desc",
+        )
+        return jsonify(
+            {"box": box, "count": len(messages), "messages": [summary_dict(m) for m in messages]}
+        )
+
+    list_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("")(list_view)
+
+    def clear_view(box: str):
+        deleted = storage.clear_box(box.lower())
+        return jsonify({"box": box.lower(), "deleted": deleted})
+
+    clear_view.methods = ["DELETE"]  # type: ignore[attr-defined]
+    with_boxes("")(clear_view)
+
+    # ------------------------------------------------------------------ one message
+
+    def message_response(message: StoredMessage):
+        if request.args.get("format") == "raw":
+            return Response(message.raw, mimetype="message/rfc822")
+        return jsonify(detail_dict(message, parse_message(message.raw)))
+
+    def by_id_view(box: str, message_id: int):
+        message = storage.get_message(box.lower(), message_id)
+        if message is None:
+            return _error(404, f"message {message_id} not found in box {box.lower()!r}")
+        return message_response(message)
+
+    by_id_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/id/<int:message_id>")(by_id_view)
+
+    def delete_by_id_view(box: str, message_id: int):
+        if not storage.delete_message(box.lower(), message_id):
+            return _error(404, f"message {message_id} not found in box {box.lower()!r}")
+        return jsonify({"box": box.lower(), "id": message_id, "deleted": True})
+
+    delete_by_id_view.methods = ["DELETE"]  # type: ignore[attr-defined]
+    with_boxes("/id/<int:message_id>")(delete_by_id_view)
+
+    def attachment_view(box: str, message_id: int, index: int):
+        message = storage.get_message(box.lower(), message_id)
+        if message is None:
+            return _error(404, f"message {message_id} not found in box {box.lower()!r}")
+        attachments = parse_message(message.raw).attachments
+        if not 0 <= index < len(attachments):
+            return _error(404, f"attachment {index} not found")
+        attachment = attachments[index]
+        response = Response(attachment.data, mimetype=attachment.content_type)
+        response.headers.set("Content-Disposition", "attachment", filename=attachment.filename)
+        return response
+
+    attachment_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/id/<int:message_id>/attachment/<int:index>")(attachment_view)
+
+    def by_subject_view(box: str, subject: str):
+        """The email whose subject equals ``subject`` (newest first, ``?index=`` to pick)."""
+        index = request.args.get("index", default=0, type=int)
+        matches = storage.find_by_subject(box.lower(), subject)
+        if not matches:
+            return _error(404, f"no message with subject {subject!r} in box {box.lower()!r}")
+        if not 0 <= index < len(matches):
+            return _error(404, f"only {len(matches)} message(s) match, index {index} is invalid")
+        return message_response(matches[index])
+
+    by_subject_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/<path:subject>")(by_subject_view)
+
+    # ------------------------------------------------------------------ users
+
+    @app.get("/api/users")
+    def list_users():
+        return jsonify(
+            [
+                {"name": u["name"], "max_size": u["max_size"], "created_at": iso(u["created_at"])}  # type: ignore[arg-type]
+                for u in storage.list_users()
+            ]
+        )
+
+    def save_user(name: str, body: dict[str, Any]):
+        name = name.strip().lower()
+        if not name or "/" in name or "@" in name:
+            return _error(400, "invalid user name (use the mailbox name without the domain)")
+        try:
+            max_size = parse_size(body.get("max_size", config.max_size))
+        except ValueError as exc:
+            return _error(400, str(exc))
+        created = storage.set_user(name, max_size)
+        return jsonify({"name": name, "max_size": max_size, "created": created}), (
+            201 if created else 200
+        )
+
+    @app.post("/api/users")
+    def create_user():
+        body = _json_body()
+        name = body.get("name")
+        if not isinstance(name, str):
+            return _error(400, "'name' is required")
+        return save_user(name, body)
+
+    @app.put("/api/users/<name>")
+    def put_user(name: str):
+        return save_user(name, _json_body())
+
+    @app.delete("/api/users/<name>")
+    def delete_user(name: str):
+        if not storage.delete_user(name.lower()):
+            return _error(404, f"user {name!r} not found")
+        return jsonify({"name": name.lower(), "deleted": True})
+
+    # ------------------------------------------------------------------ SMTP credentials
+
+    @app.get("/api/auths")
+    def list_auths():
+        return jsonify(
+            {
+                "auth_required": config.auth_required,
+                "auths": [
+                    {"username": a["username"], "created_at": iso(a["created_at"])}  # type: ignore[arg-type]
+                    for a in storage.list_auths()
+                ],
+            }
+        )
+
+    def save_auth(username: Any, password: Any):
+        if not isinstance(username, str) or not username:
+            return _error(400, "'username' is required")
+        if not isinstance(password, str) or not password:
+            return _error(400, "'password' is required")
+        created = storage.set_auth(username, password)
+        return jsonify({"username": username, "created": created}), (201 if created else 200)
+
+    @app.post("/api/auths")
+    def create_auth():
+        body = _json_body()
+        return save_auth(body.get("username"), body.get("password"))
+
+    @app.put("/api/auths/<username>")
+    def put_auth(username: str):
+        return save_auth(username, _json_body().get("password"))
+
+    @app.delete("/api/auths/<username>")
+    def delete_auth(username: str):
+        if not storage.delete_auth(username):
+            return _error(404, f"credentials {username!r} not found")
+        return jsonify({"username": username, "deleted": True})
+
+    return app
+
+
+class WebServer:
+    """Run the Flask application in a background thread."""
+
+    def __init__(self, storage: Storage, config: ServerConfig) -> None:
+        self.config = config
+        self.app = create_app(storage, config)
+        self._server: BaseWSGIServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._server = make_server(self.config.host, self.config.web_port, self.app, threaded=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="poubelmail-web", daemon=True
+        )
+        self._thread.start()
+        log.info("web UI and API on http://%s:%s", self.config.host, self.config.web_port)
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)

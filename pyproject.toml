@@ -1,0 +1,86 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poubelmail"
+dynamic = ["version"]
+description = "A local Mailinator-like disposable mailbox server (SMTP + web UI + REST API) to test email sending"
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["smtp", "mailinator", "testing", "email", "mailbox", "pytest"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Communications :: Email",
+    "Topic :: Software Development :: Testing",
+    "Framework :: Pytest",
+]
+# The base install only contains the API client package (`poubelmail_client`),
+# which relies on the standard library alone. The server package (`poubelmail`)
+# needs the "server" extra.
+dependencies = []
+
+[project.optional-dependencies]
+server = [
+    "aiosmtpd>=1.4.6,<2",
+    "click>=8.1",
+    "flask>=3.0",
+]
+dev = [
+    "poubelmail[server]",
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "build>=1.2",
+]
+
+[project.scripts]
+poubelmail = "poubelmail._entry:main"
+
+[project.entry-points.pytest11]
+poubelmail = "poubelmail_client.pytest_plugin"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+poubelmail = ["static/*.html", "py.typed"]
+poubelmail_client = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "poubelmail.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -p pytester"
+filterwarnings = [
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "ignore:Requiring AUTH while not requiring TLS:UserWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = ["*.md"]  # keep the hand-aligned examples of the documentation
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+    "C4",  # flake8-comprehensions
+    "PT",  # flake8-pytest-style
+    "RUF", # ruff specific rules
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["poubelmail", "poubelmail_client"]

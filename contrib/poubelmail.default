@@ -1,0 +1,24 @@
+# Settings of the poubelmail systemd service (/etc/default/poubelmail).
+# Format: NAME=value, one per line, no quotes and no spaces around "=".
+# After a change: sudo systemctl restart poubelmail
+
+# --- Docker image and volume -------------------------------------------------------------
+#POUBELMAIL_IMAGE=poubelmail:latest
+#POUBELMAIL_VOLUME=poubelmail-data
+
+# --- Ports published on the host ----------------------------------------------------------
+# 127.0.0.1 makes the service reachable from this machine only; use 0.0.0.0 to open it.
+#POUBELMAIL_HOST_BIND=127.0.0.1
+#POUBELMAIL_HOST_SMTP_PORT=9025
+#POUBELMAIL_HOST_WEB_PORT=9080
+
+# --- Settings forwarded to poubelmail (same names as in `poubelmail --help`) ---------------
+#POUBELMAIL_MAX_SIZE=100k
+#POUBELMAIL_RETENTION_DAYS=30
+#POUBELMAIL_MAX_MESSAGES=200
+#POUBELMAIL_HOSTNAME=poubelmail.local
+#POUBELMAIL_LOG_LEVEL=info
+
+# SMTP authentication. Several credentials are separated by spaces.
+#POUBELMAIL_AUTH_REQUIRED=true
+#POUBELMAIL_AUTH=alice:secret bob:hunter2

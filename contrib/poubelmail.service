@@ -1,0 +1,41 @@
+[Unit]
+Description=poubelmail - local disposable mailbox server (SMTP + web UI + REST API)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# Defaults. Override them in /etc/default/poubelmail (see contrib/poubelmail.default).
+Environment=POUBELMAIL_IMAGE=poubelmail:latest
+Environment=POUBELMAIL_HOST_BIND=127.0.0.1
+Environment=POUBELMAIL_HOST_SMTP_PORT=9025
+Environment=POUBELMAIL_HOST_WEB_PORT=9080
+Environment=POUBELMAIL_VOLUME=poubelmail-data
+EnvironmentFile=-/etc/default/poubelmail
+
+# Remove a stale container left by a crash, then run the image in the foreground.
+# The POUBELMAIL_* settings below are forwarded to the container only when they are set.
+ExecStartPre=-/usr/bin/docker rm -f poubelmail
+ExecStart=/usr/bin/docker run --rm --name poubelmail \
+    -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_SMTP_PORT}:9025 \
+    -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_WEB_PORT}:9080 \
+    -v ${POUBELMAIL_VOLUME}:/data \
+    -e POUBELMAIL_MAX_SIZE \
+    -e POUBELMAIL_RETENTION_DAYS \
+    -e POUBELMAIL_MAX_MESSAGES \
+    -e POUBELMAIL_HOSTNAME \
+    -e POUBELMAIL_AUTH_REQUIRED \
+    -e POUBELMAIL_AUTH \
+    -e POUBELMAIL_LOG_LEVEL \
+    ${POUBELMAIL_IMAGE}
+ExecStop=/usr/bin/docker stop --time 20 poubelmail
+
+Restart=always
+RestartSec=3
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
