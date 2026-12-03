@@ -12,6 +12,7 @@ from poubelmail import __version__
 from poubelmail.config import (
     DEFAULT_DB_PATH,
     DEFAULT_HOST,
+    DEFAULT_LOG_BUFFER,
     DEFAULT_MAX_MESSAGES,
     DEFAULT_MAX_SIZE,
     DEFAULT_RETENTION_DAYS,
@@ -20,6 +21,7 @@ from poubelmail.config import (
     ServerConfig,
     parse_size,
 )
+from poubelmail.logbuffer import LogBuffer
 from poubelmail.smtp import SmtpServer
 from poubelmail.storage import Storage
 from poubelmail.web import WebServer
@@ -57,11 +59,31 @@ SIZE = SizeType()
 AUTH = AuthType()
 
 
+#: Loggers whose records are kept in the log buffer: poubelmail's own and aiosmtpd's, which logs
+#: the connections, the commands received and (at debug level) the replies sent.
+CAPTURED_LOGGERS = ("poubelmail", "mail.log")
+
+
+def configure_console_logging(level_name: str) -> None:
+    """Send the logs to the console at the given level."""
+    level = logging.getLevelName(level_name.upper())
+    handler = logging.StreamHandler()
+    handler.setLevel(level)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(level)
+    if level > logging.DEBUG:
+        # The web UI polls the API: do not log every request of that polling.
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
+
+
 class Server:
     """The whole poubelmail server: storage + SMTP listener + web/API listener."""
 
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
+        self.logs = LogBuffer(config.log_buffer)
         self.storage = Storage(
             config.db_path,
             retention_days=config.retention_days,
@@ -70,21 +92,34 @@ class Server:
         for username, password in config.auth_users.items():
             self.storage.set_auth(username, password)
         self.smtp = SmtpServer(self.storage, config)
-        self.web = WebServer(self.storage, config)
+        self.web = WebServer(self.storage, config, self.logs)
 
     def start(self) -> None:
+        self._capture_logs()
         self.storage.purge()
         self.web.start()
         try:
             self.smtp.start()
         except Exception:
             self.web.stop()
+            self._release_logs()
             raise
 
     def stop(self) -> None:
         self.smtp.stop()
         self.web.stop()
+        self._release_logs()
         self.storage.close()
+
+    def _capture_logs(self) -> None:
+        for name in CAPTURED_LOGGERS:
+            logger = logging.getLogger(name)
+            logger.setLevel(logging.DEBUG)  # the buffer keeps everything, readers filter
+            logger.addHandler(self.logs)
+
+    def _release_logs(self) -> None:
+        for name in CAPTURED_LOGGERS:
+            logging.getLogger(name).removeHandler(self.logs)
 
     def __enter__(self) -> Server:
         self.start()
@@ -192,6 +227,14 @@ class Server:
     type=click.Choice(["debug", "info", "warning", "error"], case_sensitive=False),
     help="Logging verbosity.",
 )
+@click.option(
+    "--log-buffer",
+    default=DEFAULT_LOG_BUFFER,
+    show_default=True,
+    type=click.IntRange(min=1),
+    envvar="POUBELMAIL_LOG_BUFFER",
+    help="Number of log entries kept in memory for the web UI (the logs page).",
+)
 @click.version_option(__version__, prog_name="poubelmail")
 def cli(
     host,
@@ -207,6 +250,7 @@ def cli(
     tls_cert,
     tls_key,
     log_level,
+    log_buffer,
 ) -> None:
     """Run poubelmail: a local disposable mailbox server for testing email sending.
 
@@ -217,10 +261,9 @@ def cli(
       boxfull*    rejected: mailbox full (552)
       errorXXX*   rejected with the SMTP error XXX (e.g. error451)
     The envelope of a rejected message is stored in the sender's mailbox.
+    Invalid addresses (such as <alice> or <a..b@x.org>) are refused with 501.
     """
-    logging.basicConfig(
-        level=log_level.upper(), format="%(asctime)s %(levelname)-7s %(name)s: %(message)s"
-    )
+    configure_console_logging(log_level)
     if bool(tls_cert) != bool(tls_key):
         raise click.UsageError("--tls-cert and --tls-key must be used together")
     config = ServerConfig(
@@ -234,6 +277,7 @@ def cli(
         hostname=hostname,
         auth_required=auth_required,
         auth_users=dict(auth_users),
+        log_buffer=log_buffer,
         tls_cert=tls_cert,
         tls_key=tls_key,
     )

@@ -21,8 +21,16 @@ import warnings
 from email.utils import formatdate
 
 from aiosmtpd.controller import Controller
-from aiosmtpd.smtp import SMTP, AuthResult, LoginPassword
+from aiosmtpd.smtp import SMTP, AuthResult, LoginPassword, syntax
 
+from poubelmail.address import (
+    AddressSyntaxError,
+    ParameterSyntaxError,
+    SyntaxProblem,
+    check_helo_argument,
+    check_mail_from,
+    check_rcpt_to,
+)
 from poubelmail.config import ServerConfig
 from poubelmail.mailparse import NULL_SENDER_BOX, box_name
 from poubelmail.storage import Storage
@@ -176,6 +184,84 @@ class PoubelHandler:
         return ("\r\n".join(lines) + "\r\n").encode("ascii", "replace")
 
 
+class PoubelSMTP(SMTP):
+    """SMTP session that refuses the invalid addresses aiosmtpd would accept.
+
+    The checks run only when aiosmtpd would itself reach the syntax checks of the command, so
+    the other errors keep their usual replies and priority (``503`` HELO/MAIL first, ``530``
+    authentication required).
+    """
+
+    def _syntax_checks_apply(self, *, need_mail: bool) -> bool:
+        session = self.session
+        if session is None or not session.host_name:
+            return False
+        if self._auth_required and not session.authenticated:
+            return False
+        return not need_mail or bool(self.envelope and self.envelope.mail_from)
+
+    async def _refuse(self, line: str, reply: str, reason: SyntaxProblem) -> None:
+        peer = self.session.peer if self.session else None
+        log.warning("%r refused %r: %s", peer, line, reason)
+        await self.push(f"{reply}: {reason}")
+
+    @syntax("HELO hostname")
+    async def smtp_HELO(self, hostname: str) -> None:
+        if hostname and not await self._helo_is_valid("HELO", hostname):
+            return
+        await super().smtp_HELO(hostname)
+
+    @syntax("EHLO hostname")
+    async def smtp_EHLO(self, hostname: str) -> None:
+        if hostname and not await self._helo_is_valid("EHLO", hostname):
+            return
+        await super().smtp_EHLO(hostname)
+
+    async def _helo_is_valid(self, command: str, hostname: str) -> bool:
+        try:
+            check_helo_argument(hostname)
+        except SyntaxProblem as exc:
+            await self._refuse(
+                f"{command} {hostname}", f"501 5.5.4 Syntax: {command} hostname", exc
+            )
+            return False
+        return True
+
+    @syntax("MAIL FROM: <address>", extended=" [SP <mail-parameters>]")
+    async def smtp_MAIL(self, arg: str | None) -> None:
+        if (
+            arg is not None
+            and arg[:5].upper() == "FROM:"
+            and self._syntax_checks_apply(need_mail=False)
+        ):
+            try:
+                check_mail_from(arg[5:].strip())
+            except ParameterSyntaxError as exc:
+                await self._refuse(f"MAIL {arg}", "501 5.5.4 Syntax error in parameters", exc)
+                return
+            except AddressSyntaxError as exc:
+                await self._refuse(f"MAIL {arg}", "501 5.1.7 Bad sender address syntax", exc)
+                return
+        await super().smtp_MAIL(arg)
+
+    @syntax("RCPT TO: <address>", extended=" [SP <mail-parameters>]")
+    async def smtp_RCPT(self, arg: str | None) -> None:
+        if (
+            arg is not None
+            and arg[:3].upper() == "TO:"
+            and self._syntax_checks_apply(need_mail=True)
+        ):
+            try:
+                check_rcpt_to(arg[3:].strip(), smtputf8=bool(self.envelope.smtp_utf8))
+            except ParameterSyntaxError as exc:
+                await self._refuse(f"RCPT {arg}", "501 5.5.4 Syntax error in parameters", exc)
+                return
+            except AddressSyntaxError as exc:
+                await self._refuse(f"RCPT {arg}", "501 5.1.3 Bad recipient address syntax", exc)
+                return
+        await super().smtp_RCPT(arg)
+
+
 class _PoubelController(Controller):
     """Controller that applies the current size ceiling to every new connection."""
 
@@ -185,7 +271,7 @@ class _PoubelController(Controller):
 
     def factory(self) -> SMTP:
         self.SMTP_kwargs["data_size_limit"] = self._poubel_handler.size_ceiling()
-        return super().factory()
+        return PoubelSMTP(self.handler, **self.SMTP_kwargs)
 
 
 class SmtpServer:

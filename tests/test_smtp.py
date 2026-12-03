@@ -302,6 +302,180 @@ class TestSizeLimits:
         assert len(client.list_messages("other3", kind="message")) == 1
 
 
+class TestInvalidSyntax:
+    """Invalid addresses and parameters are refused, like a real server does."""
+
+    @pytest.mark.parametrize(
+        "recipient",
+        [
+            "<not an address>",
+            "<alice>",
+            "<alice@>",
+            "<@x.org>",
+            "<a b@x.org>",
+            "<a..b@x.org>",
+            "<.a@x.org>",
+            "<a.@x.org>",
+            "<a@-x.org>",
+            "<a@x_y.org>",
+            "<a@[bad]>",
+            '<"unterminated@x.org>',
+            "alice@x.org",
+            "<alice@x.org",
+            "<>",
+            "< a@x.org >",
+            "<a@x.org>,<b@x.org>",
+            "<" + "a" * 65 + "@x.org>",
+            "<a\x00b@x.org>",
+            "<é@x.org>",
+        ],
+    )
+    def test_invalid_recipient_is_refused(self, server, recipient):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.org>", f"RCPT TO:{recipient}"
+        )
+        assert replies[-1].startswith("501 5.1.3 Bad recipient address syntax"), replies[-1]
+
+    @pytest.mark.parametrize(
+        "sender",
+        ["<not valid>", "<alice>", "<a@>", "<a b@c.org>", "a@b.org", "<a@b.org", "<a@x_y>"],
+    )
+    def test_invalid_sender_is_refused(self, server, sender):
+        replies = raw_dialog(server.config.smtp_port, "EHLO t", f"MAIL FROM:{sender}")
+        assert replies[-1].startswith("501 5.1.7 Bad sender address syntax"), replies[-1]
+
+    def test_the_reply_explains_what_is_wrong(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.org>", "RCPT TO:<a..b@x.org>"
+        )
+        assert "doubled dot" in replies[-1]
+
+    def test_duplicate_and_malformed_parameters(self, server):
+        port = server.config.smtp_port
+        assert raw_dialog(port, "EHLO t", "MAIL FROM:<a@b.org> BODY=7BIT BODY=8BITMIME")[
+            -1
+        ].startswith("501 5.5.4")
+        assert raw_dialog(port, "EHLO t", "MAIL FROM:<a@b.org>  SIZE=10")[-1].startswith(
+            "501 5.5.4"
+        )
+        assert raw_dialog(port, "EHLO t", "MAIL FROM:<a@b.org> SIZE=10 SIZE=20")[-1].startswith(
+            "501 5.5.4"
+        )
+        replies = raw_dialog(
+            port, "EHLO t", "MAIL FROM:<a@b.org>", "RCPT TO:<a@x.org> NOTIFY=NEVER NOTIFY=NEVER"
+        )
+        assert replies[-1].startswith("501 5.5.4")
+
+    @pytest.mark.parametrize("hostname", ["bad host name", "[bad]", "[1.2.3.4"])
+    @pytest.mark.parametrize("command", ["EHLO", "HELO"])
+    def test_invalid_helo_is_refused(self, server, command, hostname):
+        replies = raw_dialog(server.config.smtp_port, f"{command} {hostname}")
+        assert replies[-1].startswith(f"501 5.5.4 Syntax: {command} hostname")
+
+    @pytest.mark.parametrize(
+        "hostname", ["localhost", "my_container", "[127.0.0.1]", "mail.example.org"]
+    )
+    def test_usual_helo_names_are_accepted(self, server, hostname):
+        assert raw_dialog(server.config.smtp_port, f"EHLO {hostname}")[-1].startswith("250")
+
+    @pytest.mark.parametrize(
+        "recipient",
+        [
+            "<alice@example.org>",
+            "<Alice.Smith+tag@sub.example.com>",
+            "<a@localhost>",
+            "<a@[1.2.3.4]>",
+            "<a@[IPv6:::1]>",
+            '<"quoted local"@x.org>',
+            "<postmaster>",
+            "<@r1.org,@r2.org:a@x.org>",
+            "<a@x.org> NOTIFY=NEVER",
+        ],
+    )
+    def test_valid_recipients_are_still_accepted(self, server, recipient):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.org>", f"RCPT TO:{recipient}"
+        )
+        assert replies[-1].startswith(("250", "555")), replies[-1]  # 555: unsupported parameter
+
+    def test_space_after_the_colon_is_tolerated(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM: <a@b.org>", "RCPT TO: <c@d.org>"
+        )
+        assert replies[-2].startswith("250")
+        assert replies[-1].startswith("250")
+
+    def test_keywords_are_case_insensitive(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "ehlo t", "mail from:<a@b.org>", "rcpt to:<c@d.org>"
+        )
+        assert replies[-1].startswith("250")
+
+    def test_smtputf8_allows_non_ascii_addresses(self, server, client):
+        replies = raw_dialog(
+            server.config.smtp_port,
+            "EHLO t",
+            "MAIL FROM:<a@b.org> SMTPUTF8",
+            "RCPT TO:<é@example.org>",
+            "DATA",
+            "Subject: utf8\r\n\r\nx\r\n.",
+        )
+        assert replies[-3].startswith("250")
+        assert replies[-1].startswith("250")
+        assert client.list_messages("é")
+
+    def test_a_refused_recipient_does_not_spoil_the_transaction(self, server, client):
+        replies = raw_dialog(
+            server.config.smtp_port,
+            "EHLO t",
+            "MAIL FROM:<a@b.org>",
+            "RCPT TO:<oops>",
+            "RCPT TO:<good@x.org>",
+            "DATA",
+            "Subject: still delivered\r\n\r\nx\r\n.",
+        )
+        assert replies[-4].startswith("501")
+        assert replies[-1].startswith("250 2.0.0 OK")
+        assert [m.subject for m in client.list_messages("good")] == ["still delivered"]
+        assert client.list_messages("oops") == []
+
+    def test_nothing_is_stored_for_an_invalid_recipient(self, smtp, client):
+        with pytest.raises(smtplib.SMTPRecipientsRefused) as info:
+            smtp.sendmail("dev@app.test", ["alice"], "Subject: x\r\n\r\nx\r\n")
+        assert info.value.recipients["alice"][0] == 501
+        assert client.list_messages("alice") == []
+        # a syntax error is not a simulated rejection: no envelope is recorded for the sender
+        assert client.list_messages("dev") == []
+
+    def test_syntax_is_checked_before_the_special_user_rules(self, server):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<a@b.org>", "RCPT TO:<notexist>"
+        )
+        assert replies[-1].startswith("501")
+
+    def test_sequence_errors_keep_priority_over_syntax_errors(self, server):
+        port = server.config.smtp_port
+        assert raw_dialog(port, "MAIL FROM:<not valid>")[-1].startswith(
+            "503 Error: send HELO first"
+        )
+        assert raw_dialog(port, "EHLO t", "RCPT TO:<not valid>")[-1].startswith(
+            "503 Error: need MAIL"
+        )
+        replies = raw_dialog(port, "EHLO t", "MAIL FROM:<a@b.org>", "MAIL FROM:<d@e.org>")
+        assert replies[-1].startswith("503 Error: nested MAIL")
+
+    def test_authentication_has_priority_over_syntax_errors(self, make_server):
+        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        replies = raw_dialog(server.config.smtp_port, "EHLO t", "MAIL FROM:<not valid>")
+        assert replies[-1].startswith("530 5.7.0")
+
+    def test_help_still_documents_the_commands(self, server):
+        port = server.config.smtp_port
+        assert "MAIL FROM: <address>" in raw_dialog(port, "HELP MAIL")[-1]
+        assert "RCPT TO: <address>" in raw_dialog(port, "HELP RCPT")[-1]
+        assert "EHLO hostname" in raw_dialog(port, "HELP EHLO")[-1]
+
+
 class TestAuthentication:
     def test_login_is_not_required_by_default(self, smtp, client):
         smtp.send_message(make_message())

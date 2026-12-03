@@ -88,7 +88,7 @@ class TestBoxes:
         assert http.delete("/api/alice").get_json()["deleted"] == 2
         assert http.get("/api/alice").get_json()["count"] == 0
 
-    @pytest.mark.parametrize("name", ["boxes", "auths", "users"])
+    @pytest.mark.parametrize("name", ["boxes", "auths", "users", "logs"])
     def test_reserved_names_are_reachable_through_the_unambiguous_route(self, http, add, name):
         add(name, subject="reserved")
         data = http.get(f"/api/boxes/{name}").get_json()

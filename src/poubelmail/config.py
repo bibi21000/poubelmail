@@ -12,6 +12,7 @@ DEFAULT_DB_PATH = "poubelmail.db"
 DEFAULT_RETENTION_DAYS = 30.0
 DEFAULT_MAX_MESSAGES = 200
 DEFAULT_MAX_SIZE = 100 * 1024  # 100 KiB
+DEFAULT_LOG_BUFFER = 2000  # log entries kept in memory for the web UI
 
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmg]?)(?:i?b)?\s*$", re.IGNORECASE)
 _UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
@@ -56,6 +57,8 @@ class ServerConfig:
     auth_required: bool = False
     #: Credentials created at startup (username -> password).
     auth_users: dict[str, str] = field(default_factory=dict)
+    #: Number of log entries kept in memory (shown in the web UI, ``/api/logs``).
+    log_buffer: int = DEFAULT_LOG_BUFFER
     #: Optional TLS certificate and key; enables the STARTTLS extension.
     tls_cert: str | None = None
     tls_key: str | None = None

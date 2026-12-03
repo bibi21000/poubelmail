@@ -36,6 +36,7 @@ def test_help_documents_every_option():
         "--tls-cert",
         "--tls-key",
         "--log-level",
+        "--log-buffer",
     ):
         assert option in result.output
     assert "9025" in result.output
@@ -58,6 +59,8 @@ def test_version():
         ["--max-size", "0"],
         ["--retention-days", "-1"],
         ["--max-messages", "-3"],
+        ["--log-buffer", "0"],
+        ["--log-buffer", "many"],
         ["--auth", "nopassword"],
         ["--auth", "user:"],
         ["--tls-cert", "/does/not/exist"],
@@ -138,6 +141,8 @@ def test_run_as_a_process_and_stop_with_sigterm(tmp_path):
         assert health["max_messages"] == 10
         assert health["retention_days"] == 2
         assert sorted(a["username"] for a in client.auths()) == ["bob", "eve"]
+        assert any("listening" in e.message for e in client.logs(level="info"))
+        assert client.health()["status"] == "ok"
         with smtplib.SMTP("127.0.0.1", smtp_port) as smtp:
             smtp.login("bob", "secret")
             smtp.send_message(make_message(subject="from the CLI"))

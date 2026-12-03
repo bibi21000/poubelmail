@@ -7,6 +7,7 @@ no authentication on the API. All examples use `curl` against `http://localhost:
 - [Mailboxes and messages](#mailboxes-and-messages)
 - [Users and size limits](#users-and-size-limits)
 - [SMTP credentials](#smtp-credentials)
+- [Server logs](#server-logs)
 - [Server status](#server-status)
 - [Python client](#python-client)
 - [pytest fixtures](#pytest-fixtures)
@@ -26,8 +27,8 @@ adds at delivery.
 **Retention.** Messages older than the retention period (30 days by default) are removed, and only the most
 recent messages (200 by default, all mailboxes together) are kept.
 
-**Routes.** The short routes `/api/<box>/...` work for every mailbox name except `boxes`, `auths` and
-`users`, which are API words. The longer form `/api/boxes/<box>/...` accepts **any** name and is what the
+**Routes.** The short routes `/api/<box>/...` work for every mailbox name except `boxes`, `auths`, `users` and
+`logs`, which are API words. The longer form `/api/boxes/<box>/...` accepts **any** name and is what the
 client library uses. Both forms are shown below as `/api/<box>`.
 
 ## Mailboxes and messages
@@ -206,6 +207,55 @@ curl -s -X POST localhost:9080/api/auths -H 'Content-Type: application/json' \
 
 Passwords are stored in clear text in the SQLite database: this is a test tool.
 
+## Server logs
+
+The server keeps its most recent log entries in memory (2000 by default, `--log-buffer`). They are shown in the web
+UI ("Logs" button) and returned by the API. They cover the SMTP connections, the commands received (`>>`, level
+`info`), the replies sent (`<<`, level `debug`), the messages stored or refused, the authentications and the
+errors. Syntax errors refused by the server, such as an invalid address, are `warning` entries that say why.
+
+### `GET /api/logs`: read the logs
+
+Oldest first. Query parameters (all optional):
+
+| Parameter | Meaning |
+| --- | --- |
+| `level` | Minimum level: `debug` (default), `info`, `warning` or `error` |
+| `q` | Text searched (case-insensitive) in the message and the logger name |
+| `since_id` | Only entries whose `id` is greater than this one (to read what is new) |
+| `limit` | Keep only the most recent entries (default 500, maximum 5000) |
+
+```console
+$ curl -s 'localhost:9080/api/logs?level=warning&limit=1'
+{
+  "count": 1,
+  "last_id": 412,
+  "capacity": 2000,
+  "entries": [
+    {
+      "id": 397,
+      "timestamp": 1796290593.29,
+      "time": "2026-12-03T09:36:33.296085+00:00",
+      "level": "warning",
+      "logger": "poubelmail.smtp",
+      "message": "('127.0.0.1', 47278) refused 'RCPT TO:<alice>': the address has no '@' and no domain"
+    }
+  ]
+}
+```
+
+`last_id` is the id of the newest entry of the whole buffer, whatever the filters, and `400` is returned for an
+unknown `level` or an invalid `limit` / `since_id`. The loggers are `poubelmail.*` (the server) and `mail.log`
+(the SMTP protocol).
+
+### `DELETE /api/logs`: empty the buffer
+
+```json
+{"deleted": 412}
+```
+
+The ids keep increasing, so a reader polling with `since_id` is not confused.
+
 ## Server status
 
 `GET /health` returns `{"status": "ok", "version": ..., "messages": <stored count>, "smtp_port": ...,
@@ -235,6 +285,7 @@ client = PoubelmailClient("http://127.0.0.1:9080")   # timeout=10 seconds by def
 | `create_user(name, max_size=None)`, `users()`, `delete_user(name)` | |
 | `set_auth(username, password)`, `auths()`, `delete_auth(username)` | |
 | `health()` | the `/health` dictionary |
+| `logs(level="debug", text=, since_id=, limit=)`, `clear_logs()` | list of `LogEntry(id, timestamp, time, level, logger, message)`; number of entries removed |
 
 `box` may be a mailbox name or a full address (`"alice"` and `"Alice@example.com"` are the same box).
 

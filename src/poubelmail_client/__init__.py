@@ -13,6 +13,7 @@ Example::
 from poubelmail_client.client import (
     Attachment,
     Box,
+    LogEntry,
     Mailbox,
     Message,
     MessageSummary,
@@ -27,6 +28,7 @@ __version__ = "0.1.0"
 __all__ = [
     "Attachment",
     "Box",
+    "LogEntry",
     "Mailbox",
     "Message",
     "MessageSummary",

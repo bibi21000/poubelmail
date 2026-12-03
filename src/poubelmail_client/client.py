@@ -43,6 +43,19 @@ class Attachment:
 
 
 @dataclass
+class LogEntry:
+    """A line of the server log."""
+
+    id: int
+    timestamp: float
+    time: datetime
+    #: ``"debug"``, ``"info"``, ``"warning"`` or ``"error"``.
+    level: str
+    logger: str
+    message: str
+
+
+@dataclass
 class Box:
     """A mailbox as listed by :meth:`PoubelmailClient.boxes`."""
 
@@ -207,6 +220,42 @@ class PoubelmailClient:
     def health(self) -> dict[str, Any]:
         """Return the server status and settings."""
         return self._json("GET", "/health")
+
+    def logs(
+        self,
+        *,
+        level: str = "debug",
+        text: str | None = None,
+        since_id: int | None = None,
+        limit: int | None = None,
+    ) -> list[LogEntry]:
+        """Return the server log entries (oldest first) at ``level`` or above.
+
+        :param level: minimum level: ``"debug"``, ``"info"``, ``"warning"`` or ``"error"``.
+        :param text: case-insensitive text searched in the message and the logger name.
+        :param since_id: only the entries whose id is greater than this one.
+        :param limit: keep only the most recent entries (the server default is 500).
+        """
+        data = self._json(
+            "GET",
+            "/api/logs",
+            params={"level": level, "q": text, "since_id": since_id, "limit": limit},
+        )
+        return [
+            LogEntry(
+                id=e["id"],
+                timestamp=e["timestamp"],
+                time=_parse_date(e["time"]),
+                level=e["level"],
+                logger=e["logger"],
+                message=e["message"],
+            )
+            for e in data["entries"]
+        ]
+
+    def clear_logs(self) -> int:
+        """Empty the server log buffer and return how many entries were removed."""
+        return int(self._json("DELETE", "/api/logs")["deleted"])
 
     # ------------------------------------------------------------------ mailboxes and messages
 

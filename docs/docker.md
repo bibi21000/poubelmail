@@ -55,7 +55,8 @@ docker run --rm -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 -v poubelmail-data
 | `POUBELMAIL_HOSTNAME` | container host name | Host name in the SMTP banner |
 | `POUBELMAIL_AUTH_REQUIRED` | `false` | Require SMTP authentication |
 | `POUBELMAIL_AUTH` | none | Credentials `user:password`, space separated |
-| `POUBELMAIL_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error` |
+| `POUBELMAIL_LOG_LEVEL` | `info` | Console (`docker logs`) verbosity: `debug`, `info`, `warning`, `error` |
+| `POUBELMAIL_LOG_BUFFER` | `2000` | Log entries kept in memory for the web UI "Logs" page |
 | `POUBELMAIL_TLS_CERT`, `POUBELMAIL_TLS_KEY` | none | Certificate and key (PEM) inside the container |
 
 The listening ports and `POUBELMAIL_HOST` / `POUBELMAIL_DB` are already set by the image. To use other
@@ -166,7 +167,7 @@ Edit `/etc/default/poubelmail` (`NAME=value`, no quotes), then `sudo systemctl r
 | `POUBELMAIL_HOST_BIND` | `127.0.0.1` | Host address the ports are published on |
 | `POUBELMAIL_HOST_SMTP_PORT` | `9025` | SMTP port on the host |
 | `POUBELMAIL_HOST_WEB_PORT` | `9080` | Web UI and API port on the host |
-| `POUBELMAIL_MAX_SIZE`, `POUBELMAIL_RETENTION_DAYS`, `POUBELMAIL_MAX_MESSAGES`, `POUBELMAIL_HOSTNAME`, `POUBELMAIL_AUTH_REQUIRED`, `POUBELMAIL_AUTH`, `POUBELMAIL_LOG_LEVEL` | image defaults | Forwarded to the container when they are set |
+| `POUBELMAIL_MAX_SIZE`, `POUBELMAIL_RETENTION_DAYS`, `POUBELMAIL_MAX_MESSAGES`, `POUBELMAIL_HOSTNAME`, `POUBELMAIL_AUTH_REQUIRED`, `POUBELMAIL_AUTH`, `POUBELMAIL_LOG_LEVEL`, `POUBELMAIL_LOG_BUFFER` | image defaults | Forwarded to the container when they are set |
 
 ### Uninstall
 

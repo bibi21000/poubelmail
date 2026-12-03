@@ -14,6 +14,8 @@ your own machine or on a trusted network.
 - **Faithful SMTP** (built on [aiosmtpd](https://aiosmtpd.readthedocs.io/)): ESMTP, `SIZE`, `8BITMIME`,
   `SMTPUTF8`, `AUTH PLAIN/LOGIN`, optional `STARTTLS`, null sender `MAIL FROM:<>`, `RSET`, `NOOP`, `VRFY`,
   RFC 5321 reply codes, `Return-Path` and `Received` headers added at delivery.
+- **Strict address syntax**: invalid addresses are refused with `501` and the reason, like a real server does
+  (see [Invalid addresses](#invalid-addresses)).
 - **Several recipients**: each mailbox gets one copy; a rejected recipient does not prevent the others from
   receiving the message.
 - **Failure simulation** with special mailboxes (see below): unknown user, full mailbox, any SMTP error code.
@@ -22,8 +24,9 @@ your own machine or on a trusted network.
   Storage is a SQLite database.
 - **Per-user size limit** (100 KiB by default), created through the API.
 - **Optional SMTP authentication**, credentials managed through the API.
-- **Web UI** (port 9080): mailboxes, messages, HTML/text/headers/raw views, attachments, and the management of
-  the SMTP credentials ("SMTP auth" button).
+- **Web UI** (port 9080): mailboxes, messages, HTML/text/headers/raw views, attachments, the management of
+  the SMTP credentials ("SMTP auth" button) and the **server logs** ("Logs" button: SMTP connections and
+  commands, stored and refused messages, filter by level and text, live view).
 - **REST API**: list, search, `?since=` filter, headers, raw message, attachment download.
 - **Python client** (standard library only) with `wait_for_messages()`, and **pytest fixtures**.
 
@@ -38,6 +41,31 @@ The local part of the recipient address decides what happens (case-insensitive):
 | `errorXXX` (`XXX` from 400 to 599) | the error `XXX`, e.g. `error451@x.org` → `451 4.0.0` |
 
 Anything else (including `error`, `error99` or `error250`) is a regular mailbox.
+
+## Invalid addresses
+
+The addresses of `MAIL FROM` and `RCPT TO` are checked against the grammar of RFC 5321 (and RFC 6531 for
+internationalized addresses). An invalid address is refused with a `501` that says what is wrong, for example:
+
+```text
+RCPT TO:<alice>          501 5.1.3 Bad recipient address syntax: the address has no '@' and no domain
+RCPT TO:<a..b@x.org>     501 5.1.3 Bad recipient address syntax: the local part has an empty element ...
+RCPT TO:alice@x.org      501 5.1.3 Bad recipient address syntax: the address must be enclosed in angle brackets
+MAIL FROM:<a b@x.org>    501 5.1.7 Bad sender address syntax: invalid character ' ' in the local part ...
+MAIL FROM:<a@b.org> BODY=7BIT BODY=8BITMIME
+                         501 5.5.4 Syntax error in parameters: duplicate parameter BODY
+EHLO bad host name       501 5.5.4 Syntax: EHLO hostname: the host name must be a single word without spaces
+```
+
+What is refused: a missing domain (only `<Postmaster>` may have none), a missing `@`, spaces and other special
+characters outside a quoted string, empty elements (`a..b`, `.a`, `a.`), a local part over 64 characters, an invalid
+domain (`-x.org`, `x_y.org`, empty or over-long labels), an invalid IP literal (`[1.2.3.256]`), a missing angle
+bracket, text after the address, a duplicate ESMTP parameter, and non-ASCII characters unless the client sends
+`SMTPUTF8`. A refused address is **not** stored anywhere (unlike the special mailboxes above, it is a syntax
+error, not a delivery failure) but it is written to the logs as a warning.
+
+Accepted on purpose, because real clients send them: a space after the colon (`MAIL FROM: <a@b.org>`), and any
+single-word `EHLO` name (`my_container`, `localhost`, `[127.0.0.1]`).
 
 The rejected envelope is stored in the **sender's** mailbox (the box of the `MAIL FROM` address, or
 `mailer-daemon` for the null sender) with `kind: "rejected"`, the SMTP code and the reply text.
@@ -96,7 +124,8 @@ Every option is also available as an environment variable (useful with Docker).
 | `--auth-required / --no-auth-required` | `POUBELMAIL_AUTH_REQUIRED` | off | Require SMTP authentication |
 | `--auth user:password` | `POUBELMAIL_AUTH` | none | SMTP credentials (repeatable; space separated in the variable) |
 | `--tls-cert`, `--tls-key` | `POUBELMAIL_TLS_CERT`, `POUBELMAIL_TLS_KEY` | none | PEM files; enables `STARTTLS` |
-| `--log-level` | `POUBELMAIL_LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error` |
+| `--log-level` | `POUBELMAIL_LOG_LEVEL` | `info` | Console verbosity: `debug`, `info`, `warning`, `error` |
+| `--log-buffer` | `POUBELMAIL_LOG_BUFFER` | `2000` | Log entries kept in memory for the web UI and `/api/logs` |
 
 Run `poubelmail --help` for the full help.
 

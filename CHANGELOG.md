@@ -1,0 +1,33 @@
+# Change Log
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](http://keepachangelog.com/)
+and this project adheres to [Semantic Versioning](http://semver.org/).
+
+
+## [Unreleased]
+
+### Added
+
+
+### Changed
+
+
+### Removed
+
+
+## [0.2.0] - 2026/12/03
+
+### Added
+
+- Check email syntax
+- Log view in webapp
+
+
+## [0.1.0] - 2026/12/02
+
+### Added
+
+- Initial import
+

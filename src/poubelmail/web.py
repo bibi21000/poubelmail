@@ -13,12 +13,14 @@ from werkzeug.serving import BaseWSGIServer, make_server
 
 from poubelmail import __version__
 from poubelmail.config import ServerConfig, parse_size
+from poubelmail.logbuffer import LEVELS, LogBuffer
 from poubelmail.mailparse import ParsedMessage, parse_message
 from poubelmail.storage import Storage, StoredMessage, iso
 
 log = logging.getLogger("poubelmail.web")
 
 STATIC_DIR = Path(__file__).parent / "static"
+MAX_LOG_LIMIT = 5000
 
 
 def parse_since(value: str) -> float:
@@ -95,6 +97,17 @@ def _error(status: int, message: str) -> tuple[Response, int]:
     return jsonify({"error": message}), status
 
 
+def _int_arg(name: str, default: int | None = None) -> int | None:
+    """Read an integer query parameter. Raises ``ValueError`` when it is not an integer."""
+    value = request.args.get(name)
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer") from None
+
+
 def _json_body() -> dict[str, Any]:
     body = request.get_json(silent=True)
     if body is None:
@@ -102,7 +115,7 @@ def _json_body() -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def create_app(storage: Storage, config: ServerConfig) -> Flask:
+def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = None) -> Flask:
     """Build the Flask application."""
     app = Flask(__name__)
     app.json.sort_keys = False  # type: ignore[attr-defined]
@@ -138,6 +151,48 @@ def create_app(storage: Storage, config: ServerConfig) -> Flask:
                 "max_messages": config.max_messages,
             }
         )
+
+    # ------------------------------------------------------------------ logs
+
+    @app.get("/api/logs")
+    def get_logs():
+        level = request.args.get("level", "debug").lower()
+        if level not in LEVELS:
+            return _error(400, f"level must be one of: {', '.join(LEVELS)}")
+        try:
+            since_id = _int_arg("since_id")
+            limit = _int_arg("limit", 500)
+        except ValueError as exc:
+            return _error(400, str(exc))
+        if limit < 1 or limit > MAX_LOG_LIMIT:
+            return _error(400, f"limit must be between 1 and {MAX_LOG_LIMIT}")
+        entries = (
+            logs.entries(level=level, text=request.args.get("q"), since_id=since_id, limit=limit)
+            if logs
+            else []
+        )
+        return jsonify(
+            {
+                "count": len(entries),
+                "last_id": logs.last_id if logs else 0,
+                "capacity": logs.capacity if logs else 0,
+                "entries": [
+                    {
+                        "id": e.id,
+                        "timestamp": e.timestamp,
+                        "time": iso(e.timestamp),
+                        "level": e.level,
+                        "logger": e.logger,
+                        "message": e.message,
+                    }
+                    for e in entries
+                ],
+            }
+        )
+
+    @app.delete("/api/logs")
+    def clear_logs():
+        return jsonify({"deleted": logs.clear() if logs else 0})
 
     # ------------------------------------------------------------------ boxes
 
@@ -332,9 +387,11 @@ def create_app(storage: Storage, config: ServerConfig) -> Flask:
 class WebServer:
     """Run the Flask application in a background thread."""
 
-    def __init__(self, storage: Storage, config: ServerConfig) -> None:
+    def __init__(
+        self, storage: Storage, config: ServerConfig, logs: LogBuffer | None = None
+    ) -> None:
         self.config = config
-        self.app = create_app(storage, config)
+        self.app = create_app(storage, config, logs)
         self._server: BaseWSGIServer | None = None
         self._thread: threading.Thread | None = None
 
