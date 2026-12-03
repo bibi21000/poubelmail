@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import re
 import time
@@ -205,8 +206,11 @@ class PoubelmailClient:
                 detail = json.loads(detail).get("error", detail)
             error_class = NotFoundError if exc.code == 404 else PoubelmailError
             raise error_class(f"{method} {path}: HTTP {exc.code}: {detail}", exc.code) from None
-        except urllib.error.URLError as exc:
-            raise PoubelmailError(f"cannot reach {self.base_url}: {exc.reason}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            # URLError, timeouts, and resets raised while reading the response (for example
+            # when an HTTP proxy from the environment drops the connection) all end up here.
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            raise PoubelmailError(f"cannot reach {self.base_url}: {reason}") from exc
 
     def _json(self, method: str, path: str, **kwargs: Any) -> Any:
         return json.loads(self._request(method, path, **kwargs))

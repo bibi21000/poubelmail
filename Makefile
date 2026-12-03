@@ -50,6 +50,13 @@ build: ## Build the wheel and the source distribution into dist/
 
 dist: build ## Alias of build
 
+pypitest: build
+	$(BIN)/python -m twine upload --repository testpypi --verbose dist/*
+
+pypi: build
+	$(BIN)/python -m twine upload --repository pypi --verbose dist/*
+
+
 clean: ## Remove build artifacts and caches
 	rm -rf build dist src/*.egg-info .pytest_cache .ruff_cache
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

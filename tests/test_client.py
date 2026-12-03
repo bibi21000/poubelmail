@@ -287,3 +287,13 @@ class TestPytestPlugin:
         result.assert_outcomes(passed=1)
         name = (pytester.path / "box-name").read_text()
         assert poubelmail_server.client.list_messages(name) == []
+
+
+class TestConnectionErrors:
+    def test_reset_while_reading_is_wrapped(self, monkeypatch):
+        def reset(*args, **kwargs):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+        monkeypatch.setattr("urllib.request.urlopen", reset)
+        with pytest.raises(PoubelmailError, match="cannot reach"):
+            PoubelmailClient("http://127.0.0.1:1").health()
