@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="poubelmail logo" width="160"></p>
+
 # poubelmail
 
 A tiny, local **Mailinator-like** mail server for testing the emails your applications send.

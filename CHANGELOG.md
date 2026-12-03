@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Removed
 
 
+## [0.5.0] - 2026/12/03
+
+### Added
+
+- Add logo
+
+
 ## [0.4.0] - 2026/12/03
 
 ### Added

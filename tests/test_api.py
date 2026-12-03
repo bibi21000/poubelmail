@@ -48,6 +48,24 @@ class TestPages:
         for hook in ('id="auths-btn"', 'id="auths-dialog"', 'id="auth-form"', "/api/auths"):
             assert hook in html
 
+    @pytest.mark.parametrize(
+        ("path", "magic"),
+        [
+            ("/logo.png", b"\x89PNG"),
+            ("/favicon.png", b"\x89PNG"),
+            ("/apple-touch-icon.png", b"\x89PNG"),
+            ("/favicon.ico", b"\x00\x00\x01\x00"),
+        ],
+    )
+    def test_logo_and_icons_are_served(self, http, path, magic):
+        response = http.get(path)
+        assert response.status_code == 200
+        assert response.data.startswith(magic)
+        response.close()
+        html = http.get("/").get_data(as_text=True)
+        assert 'rel="icon"' in html
+        assert 'src="/logo.png"' in html
+
     def test_health(self, http):
         data = http.get("/health").get_json()
         assert data["status"] == "ok"

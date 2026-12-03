@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>poubelmail</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {
     --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #6b7385; --line: #e1e4ea;
@@ -20,6 +23,7 @@
          height: 100vh; display: flex; flex-direction: column; }
   header { display: flex; gap: 12px; align-items: center; padding: 10px 16px;
            background: var(--panel); border-bottom: 1px solid var(--line); }
+  header .logo { border-radius: 6px; }
   header h1 { font-size: 16px; margin: 0; }
   header .grow { flex: 1; }
   header .status { color: var(--muted); font-size: 12px; }
@@ -98,6 +102,7 @@
 </head>
 <body>
 <header>
+  <img class="logo" src="/logo.png" alt="" width="28" height="28">
   <h1>poubelmail</h1>
   <span class="status" id="status"></span>
   <span class="grow"></span>

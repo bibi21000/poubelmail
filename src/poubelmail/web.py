@@ -137,6 +137,13 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
     def index() -> Response:
         return send_file(STATIC_DIR / "index.html")
 
+    @app.get("/favicon.ico")
+    @app.get("/favicon.png")
+    @app.get("/apple-touch-icon.png")
+    @app.get("/logo.png")
+    def icon() -> Response:
+        return send_file(STATIC_DIR / request.path.lstrip("/"), max_age=86400)
+
     @app.get("/health")
     def health():
         return jsonify(

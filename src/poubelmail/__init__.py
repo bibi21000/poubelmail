@@ -1,3 +1,3 @@
 """poubelmail: a local Mailinator-like SMTP server used to test email sending."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
