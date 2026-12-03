@@ -33,7 +33,6 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6",
     "build>=1.2",
-    "twine",
 ]
 
 [project.scripts]
@@ -49,7 +48,7 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-poubelmail = ["static/*.html", "py.typed"]
+poubelmail = ["static/*.html", "static/*.png", "static/*.ico", "py.typed"]
 poubelmail_client = ["py.typed"]
 
 [tool.setuptools.dynamic]

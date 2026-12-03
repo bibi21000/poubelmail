@@ -142,7 +142,11 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
     @app.get("/apple-touch-icon.png")
     @app.get("/logo.png")
     def icon() -> Response:
-        return send_file(STATIC_DIR / request.path.lstrip("/"), max_age=86400)
+        path = STATIC_DIR / request.path.lstrip("/")
+        if not path.is_file():  # an incomplete installation must not produce a 500 error
+            log.warning("static file missing from the installation: %s", path)
+            return Response("not found\n", status=404, mimetype="text/plain")
+        return send_file(path, max_age=86400)
 
     @app.get("/health")
     def health():

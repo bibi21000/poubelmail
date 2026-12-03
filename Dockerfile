@@ -6,6 +6,10 @@ WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server]"
+# Fail the build if the web UI assets are missing from the wheel.
+RUN python -c "import glob, zipfile; w = zipfile.ZipFile(glob.glob('/wheels/poubelmail-*.whl')[0]).namelist(); \
+missing = [f for f in ('index.html', 'logo.png', 'favicon.ico', 'favicon.png', 'apple-touch-icon.png') \
+if 'poubelmail/static/' + f not in w]; assert not missing, 'missing from the wheel: %s' % missing"
 
 # ---- runtime stage ----
 FROM python:3.13-slim
@@ -33,7 +37,7 @@ USER poubelmail
 VOLUME ["/data"]
 EXPOSE 9025 9080
 
-HEALTHCHECK --interval=60s --timeout=5s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=90s --timeout=15s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ['POUBELMAIL_WEB_PORT'], timeout=3)"]
 
 # Every option can be given as a command line argument or as a POUBELMAIL_* variable.

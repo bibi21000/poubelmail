@@ -66,6 +66,10 @@ class TestPages:
         assert 'rel="icon"' in html
         assert 'src="/logo.png"' in html
 
+    def test_a_missing_icon_is_a_404_not_a_500(self, http, monkeypatch, tmp_path):
+        monkeypatch.setattr("poubelmail.web.STATIC_DIR", tmp_path)
+        assert http.get("/logo.png").status_code == 404
+
     def test_health(self, http):
         data = http.get("/health").get_json()
         assert data["status"] == "ok"
