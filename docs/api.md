@@ -214,6 +214,9 @@ UI ("Logs" button) and returned by the API. They cover the SMTP connections, the
 `info`), the replies sent (`<<`, level `debug`), the messages stored or refused, the authentications and the
 errors. Syntax errors refused by the server, such as an invalid address, are `warning` entries that say why.
 
+Entries older than the message retention period (`--retention-days`, 30 days by default, `0` = keep) are deleted
+as well, whatever the buffer size: the same duration applies to the emails and to the logs.
+
 ### `GET /api/logs`: read the logs
 
 Oldest first. Query parameters (all optional):

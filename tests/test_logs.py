@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import time
 import uuid
 
 import pytest
@@ -104,6 +105,35 @@ class TestLogBuffer:
         record = logging.LogRecord("x", logging.INFO, "f.py", 1, "%d", ("not a number",), None)
         handler.handle(record)  # the format argument is wrong: the entry is kept as it is
         assert [e.message for e in handler.entries()] == ["%d"]
+
+    def test_old_entries_are_dropped_after_the_retention_period(self, monkeypatch):
+        handler = LogBuffer(capacity=50, retention_days=1)
+        logger = logging.getLogger(f"poubelmail.test.{unique()}")
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        logger.addHandler(handler)
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now - 2 * 86400)
+        for name in ("old1", "old2"):
+            record = logger.makeRecord(logger.name, logging.INFO, "", 0, name, (), None)
+            record.created = now - 2 * 86400
+            handler.emit(record)
+        monkeypatch.undo()
+        logger.info("recent")
+        assert [e.message for e in handler.entries()] == ["recent"]
+        assert handler.last_id == 3  # ids keep increasing
+
+    def test_purge_expired_on_demand_and_disabled_retention(self):
+        old = logging.LogRecord("x", logging.INFO, "", 0, "old", (), None)
+        old.created = time.time() - 40 * 86400
+        kept = LogBuffer(capacity=10, retention_days=0)
+        kept.emit(old)
+        assert kept.purge_expired() == 0
+        assert len(kept.entries()) == 1
+        purging = LogBuffer(capacity=10, retention_days=30)
+        purging._entries.append(kept.entries()[0])
+        assert purging.purge_expired() == 1
+        assert purging.entries() == []
 
     def test_capacity_must_be_positive(self):
         with pytest.raises(ValueError, match="at least one"):

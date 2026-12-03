@@ -50,7 +50,7 @@ docker run --rm -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 -v poubelmail-data
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `POUBELMAIL_MAX_SIZE` | `100k` | Default maximum message size |
-| `POUBELMAIL_RETENTION_DAYS` | `30` | Delete older messages (`0` = keep) |
+| `POUBELMAIL_RETENTION_DAYS` | `30` | Delete older messages and log entries (`0` = keep) |
 | `POUBELMAIL_MAX_MESSAGES` | `200` | Maximum stored messages (`0` = unlimited) |
 | `POUBELMAIL_HOSTNAME` | container host name | Host name in the SMTP banner |
 | `POUBELMAIL_AUTH_REQUIRED` | `false` | Require SMTP authentication |

@@ -53,7 +53,7 @@ dist: build ## Alias of build
 pypitest: build
 	$(BIN)/python -m twine upload --repository testpypi --verbose dist/*
 
-pypi: build
+pypi:
 	$(BIN)/python -m twine upload --repository pypi --verbose dist/*
 
 

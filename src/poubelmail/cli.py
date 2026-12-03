@@ -83,7 +83,7 @@ class Server:
 
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
-        self.logs = LogBuffer(config.log_buffer)
+        self.logs = LogBuffer(config.log_buffer, config.retention_days)
         self.storage = Storage(
             config.db_path,
             retention_days=config.retention_days,
@@ -97,6 +97,7 @@ class Server:
     def start(self) -> None:
         self._capture_logs()
         self.storage.purge()
+        self.logs.purge_expired()
         self.web.start()
         try:
             self.smtp.start()
@@ -167,7 +168,7 @@ class Server:
     show_default=True,
     type=click.FloatRange(min=0),
     envvar="POUBELMAIL_RETENTION_DAYS",
-    help="Delete messages older than this (0 = keep forever).",
+    help="Delete messages and log entries older than this many days (0 = keep forever).",
 )
 @click.option(
     "--max-messages",

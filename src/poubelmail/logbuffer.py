@@ -35,13 +35,16 @@ class LogBuffer(logging.Handler):
     """A logging handler that keeps the last ``capacity`` records.
 
     Entries get increasing ids, so that a reader can ask for what is new with ``since_id``.
+    Entries older than ``retention_days`` are dropped (``0`` keeps them until the capacity
+    pushes them out).
     """
 
-    def __init__(self, capacity: int = DEFAULT_CAPACITY) -> None:
+    def __init__(self, capacity: int = DEFAULT_CAPACITY, retention_days: float = 0) -> None:
         super().__init__(level=logging.DEBUG)
         if capacity < 1:
             raise ValueError("the log buffer must hold at least one entry")
         self.capacity = capacity
+        self.retention_days = retention_days
         self._entries: deque[LogEntry] = deque(maxlen=capacity)
         self._next_id = 1
         self._entries_lock = threading.Lock()
@@ -55,6 +58,7 @@ class LogBuffer(logging.Handler):
         except Exception:  # a broken log call must never break the server
             message = str(record.msg)
         with self._entries_lock:
+            self._purge_expired_locked()
             self._entries.append(
                 LogEntry(
                     id=self._next_id,
@@ -66,6 +70,22 @@ class LogBuffer(logging.Handler):
                 )
             )
             self._next_id += 1
+
+    def _purge_expired_locked(self) -> int:
+        """Drop the entries older than the retention period (the lock must be held)."""
+        if self.retention_days <= 0:
+            return 0
+        cutoff = time.time() - self.retention_days * 86400
+        removed = 0
+        while self._entries and self._entries[0].timestamp < cutoff:
+            self._entries.popleft()
+            removed += 1
+        return removed
+
+    def purge_expired(self) -> int:
+        """Delete the entries older than the retention period and return how many."""
+        with self._entries_lock:
+            return self._purge_expired_locked()
 
     @property
     def last_id(self) -> int:
@@ -89,6 +109,7 @@ class LogBuffer(logging.Handler):
         minimum = LEVELS[level] if isinstance(level, str) else level
         needle = text.lower() if text else None
         with self._entries_lock:
+            self._purge_expired_locked()
             snapshot = list(self._entries)
         result = [
             entry

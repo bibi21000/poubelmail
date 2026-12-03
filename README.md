@@ -117,7 +117,7 @@ Every option is also available as an environment variable (useful with Docker).
 | `--smtp-port` | `POUBELMAIL_SMTP_PORT` | `9025` | SMTP port |
 | `--web-port` | `POUBELMAIL_WEB_PORT` | `9080` | Web UI and API port |
 | `--db` | `POUBELMAIL_DB` | `poubelmail.db` | SQLite database path |
-| `--retention-days` | `POUBELMAIL_RETENTION_DAYS` | `30` | Delete older messages (`0` = keep) |
+| `--retention-days` | `POUBELMAIL_RETENTION_DAYS` | `30` | Delete older messages and log entries (`0` = keep) |
 | `--max-messages` | `POUBELMAIL_MAX_MESSAGES` | `200` | Maximum stored messages (`0` = unlimited) |
 | `--max-size` | `POUBELMAIL_MAX_SIZE` | `100k` | Default maximum message size (`100k`, `1M`, bytes) |
 | `--hostname` | `POUBELMAIL_HOSTNAME` | machine name | Name used in the SMTP banner |

@@ -17,6 +17,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Removed
 
 
+## [0.4.0] - 2026/12/03
+
+### Added
+
+- Purge logs
+
+
+## [0.3.0] - 2026/12/03
+
+### Added
+
+- Fix tests
+
+
 ## [0.2.0] - 2026/12/03
 
 ### Added
