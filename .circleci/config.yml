@@ -69,6 +69,11 @@ jobs:
           path: test-results
       - store_artifacts:
           path: test-results
+      - run:
+          name: codecov
+          command: |
+            pip install codecov-cli
+            codecovcli do-upload --report-type test_results --file /home/circleci/project/test-results/pytest/junit.xml
 
   build:
     executor: python
