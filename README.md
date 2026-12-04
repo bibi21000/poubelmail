@@ -224,3 +224,4 @@ docs/                    documentation
 
 The two packages are built into the same distribution. The client package has no dependency, so
 `pip install poubelmail` is enough in a project that only needs to read mailboxes.
+
