@@ -85,3 +85,13 @@ select = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["poubelmail", "poubelmail_client"]
+
+[tool.coverage.run]
+branch = true
+# Directories, not package names: the file is then measured whatever ``__name__`` it runs under
+# (``poubelmail/__main__.py`` is executed as ``__main__``). Use ``coverage run -m pytest``,
+# which starts measuring before the pytest plugin imports ``poubelmail_client``.
+source = ["src/poubelmail", "src/poubelmail_client"]
+
+[tool.coverage.report]
+show_missing = true

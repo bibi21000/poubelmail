@@ -61,19 +61,32 @@ jobs:
     steps:
       - checkout
       - install
+      # `coverage run -m pytest` (not `pytest --cov`): measuring starts before the pytest plugin
+      # imports poubelmail_client, which pytest-cov would report as largely uncovered. The
+      # settings (branch coverage, source directories) live in pyproject.toml.
       - run:
-          name: pytest
+          name: pytest (with coverage)
           command: |
-            pytest -p no:cacheprovider \
-              --cov=poubelmail --cov=poubelmail_client --cov-report=xml \
+            coverage run -m pytest -p no:cacheprovider \
               --junitxml=test-results/pytest/junit.xml
+      # Measured at 100 % on Python 3.12; the gate leaves a little room for differences between
+      # Python versions. Raise it once every version of the matrix has been checked.
+      - run:
+          name: Coverage report
+          command: |
+            coverage xml
+            coverage report --fail-under=98
       # Feeds the "Tests" tab of the job and the test insights of CircleCI.
       - store_test_results:
           path: test-results
       - store_artifacts:
           path: test-results
+      - store_artifacts:
+          path: coverage-html
+          destination: coverage-html
       - run:
           name: codecov
+          when: always
           command: |
             pip install codecov-cli
             codecovcli upload-process \

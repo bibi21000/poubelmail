@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import runpy
 import sys
 
@@ -21,9 +22,13 @@ def test_the_console_script_runs_the_cli(monkeypatch, capsys):
 
 def test_python_dash_m_runs_the_cli(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["poubelmail", "--version"])
-    sys.modules.pop("poubelmail.__main__", None)
+    # run_path, not run_module: under pytest's assertion rewriting on Python 3.10 the module
+    # loader has no ``get_code``, which run_module needs.
+    spec = importlib.util.find_spec("poubelmail.__main__")
+    assert spec is not None
+    assert spec.origin is not None
     with pytest.raises(SystemExit) as exit_info:
-        runpy.run_module("poubelmail", run_name="__main__")
+        runpy.run_path(spec.origin, run_name="__main__")
     assert exit_info.value.code == 0
     assert __version__ in capsys.readouterr().out
 
