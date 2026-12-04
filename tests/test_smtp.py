@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 import smtplib
 import socket
+import ssl
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -754,3 +759,84 @@ class TestAuthentication:
             pytest.raises(smtplib.SMTPAuthenticationError),
         ):
             smtp.login("bob", "wrong")
+
+
+@pytest.fixture
+def tls_files(tmp_path):
+    """A self-signed certificate and its key (skipped when openssl is not available)."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is not available")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=poubelmail.test", "-keyout", str(key), "-out", str(cert),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    return str(cert), str(key)
+
+
+class TestTls:
+    def test_starttls_delivery_is_traced_as_esmtps(self, make_server, tls_files):
+        cert, key = tls_files
+        server = make_server(tls_cert=cert, tls_key=key)
+        client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port, timeout=10) as smtp:
+            smtp.starttls(context=context)
+            smtp.send_message(make_message(subject="secure"))
+        (message,) = client.wait_for_messages("alice", subject="secure", timeout=3)
+        assert "ESMTPS" in message.header("Received")
+
+
+class TestInternals:
+    def test_an_out_of_range_failure_port_is_disabled(self, make_server):
+        server = make_server(smtp_port=65535)
+        assert server.smtp.failure_ports == {}
+
+    def test_helo_without_a_hostname_is_a_syntax_error(self, server):
+        (reply,) = raw_dialog(server.config.smtp_port, "HELO")
+        assert reply.startswith("501")
+
+    def test_the_null_path_is_refused_as_a_recipient(self, server):
+        envelope = SimpleNamespace(mail_from="a@b.org", mail_options=[], rcpt_tos=[])
+        for address in ("<>", "  "):
+            reply = asyncio.run(server.smtp.handler.handle_RCPT(None, None, envelope, address, []))
+            assert reply.startswith("501 5.1.3")
+
+    def test_unknown_authentication_data_is_not_handled(self, server):
+        result = server.smtp.handler.authenticate(None, None, None, "PLAIN", b"raw")
+        assert result.success is False
+        assert result.handled is False
+
+    @pytest.mark.parametrize(
+        ("coroutine", "transport"),
+        [
+            (None, None),
+            (SimpleNamespace(done=lambda: True, cancel=lambda: pytest.fail("cancelled")), None),
+        ],
+    )
+    def test_closing_a_connection_tolerates_missing_parts(self, coroutine, transport):
+        from poubelmail.smtp import PoubelSMTP
+
+        PoubelSMTP._close_connection(
+            SimpleNamespace(_handler_coroutine=coroutine, transport=transport)
+        )
+
+    def test_closing_a_connection_cancels_the_coroutine_and_closes_the_transport(self):
+        from poubelmail.smtp import PoubelSMTP
+
+        calls = []
+        PoubelSMTP._close_connection(
+            SimpleNamespace(
+                _handler_coroutine=SimpleNamespace(
+                    done=lambda: False, cancel=lambda: calls.append("cancel")
+                ),
+                transport=SimpleNamespace(close=lambda: calls.append("close")),
+            )
+        )
+        assert calls == ["cancel", "close"]

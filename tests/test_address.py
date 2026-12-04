@@ -8,8 +8,11 @@ from poubelmail.address import (
     AddressSyntaxError,
     ParameterSyntaxError,
     SyntaxProblem,
+    check_domain,
     check_helo_argument,
+    check_local_part,
     check_mail_from,
+    check_path,
     check_rcpt_to,
 )
 
@@ -159,3 +162,39 @@ class TestHelo:
     def test_invalid(self, name):
         with pytest.raises(SyntaxProblem):
             check_helo_argument(name)
+
+
+class TestDirectChecks:
+    """Branches of the low-level checkers that ``check_path`` shields from."""
+
+    def test_domain_longer_than_the_limit(self):
+        # 4 labels of 63 octets + 3 dots = 255 (ok); one more octet crosses the limit.
+        check_domain(".".join(["x" * 63] * 4)[:255])
+        with pytest.raises(AddressSyntaxError, match="longer than 255"):
+            check_domain(".".join(["x" * 63] * 4) + ".y")
+
+    def test_non_alphanumeric_non_ascii_domain_character(self):
+        with pytest.raises(AddressSyntaxError, match="invalid character"):
+            check_domain("é€.org", smtputf8=True)
+
+    def test_empty_local_part(self):
+        with pytest.raises(AddressSyntaxError, match="local part is empty"):
+            check_local_part("")
+
+    @pytest.mark.parametrize(
+        ("local", "reason"),
+        [
+            ('"abc\\', "invalid escape"),
+            ('"a\\\x01"', "invalid escape"),
+            ('"a"b', "unexpected text"),
+            ('"a\x01b"', "invalid character"),
+            ('"abc', "not closed"),
+        ],
+    )
+    def test_invalid_quoted_local_parts(self, local, reason):
+        with pytest.raises(AddressSyntaxError, match=reason):
+            check_local_part(local)
+
+    def test_quoted_local_part_without_closing_quote_in_a_path(self):
+        with pytest.raises(AddressSyntaxError, match="not closed"):
+            check_path('"abc\\')

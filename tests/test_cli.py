@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import smtplib
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
 from conftest import make_message
 from poubelmail import __version__
-from poubelmail.cli import cli
+from poubelmail.cli import AUTH, SIZE, cli, configure_console_logging
 from poubelmail_client import PoubelmailClient
 from poubelmail_client.pytest_plugin import _free_port, _free_smtp_port
 
@@ -161,3 +163,91 @@ def test_run_as_a_process_and_stop_with_sigterm(tmp_path):
     from poubelmail.storage import Storage
 
     assert Storage(str(tmp_path / "cli.db")).list_messages("alice")[0].subject == "from the CLI"
+
+
+class FakeStopEvent:
+    """Stands in for ``threading.Event`` so that ``cli`` returns once the checks are done."""
+
+    callback = None
+
+    def set(self) -> None:
+        pass
+
+    def wait(self) -> None:
+        if FakeStopEvent.callback:
+            FakeStopEvent.callback()
+
+
+@pytest.fixture
+def in_process_cli(monkeypatch):
+    """Run the whole ``cli`` command in this process (so that it is measured)."""
+    root = logging.getLogger()
+    saved = (list(root.handlers), root.level, logging.getLogger("werkzeug").level)
+    handlers: dict[int, object] = {}
+    fake_signal = SimpleNamespace(
+        SIGINT=signal.SIGINT,
+        SIGTERM=signal.SIGTERM,
+        signal=lambda number, handler: handlers.__setitem__(number, handler),
+    )
+    monkeypatch.setattr("poubelmail.cli.signal", fake_signal)
+    monkeypatch.setattr("poubelmail.cli.threading", SimpleNamespace(Event=FakeStopEvent))
+    FakeStopEvent.callback = None
+    yield handlers
+    FakeStopEvent.callback = None
+    root.handlers[:] = saved[0]
+    root.setLevel(saved[1])
+    logging.getLogger("werkzeug").setLevel(saved[2])
+
+
+def cli_args(tmp_path, *extra: str) -> list[str]:
+    return [
+        "--smtp-port", str(_free_smtp_port()),
+        "--web-port", str(_free_port()),
+        "--db", str(tmp_path / "cli.db"),
+        *extra,
+    ]  # fmt: skip
+
+
+class TestInProcess:
+    def test_a_full_run_reports_its_ports_and_shuts_down(self, in_process_cli, tmp_path):
+        args = cli_args(tmp_path, "--auth", "bob:secret", "--log-level", "debug")
+        web_port = args[args.index("--web-port") + 1]
+        seen = {}
+
+        def check():
+            client = PoubelmailClient(f"http://127.0.0.1:{web_port}")
+            seen["auths"] = [a["username"] for a in client.auths()]
+            in_process_cli[signal.SIGTERM](signal.SIGTERM, None)  # the handler must not raise
+
+        FakeStopEvent.callback = check
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert f"poubelmail {__version__}" in result.output
+        assert "failure ports: noconnect" in result.output
+        assert "shutting down" in result.output
+        assert "warning" not in result.output
+        assert seen["auths"] == ["bob"]
+
+    def test_auth_required_without_credentials_warns(self, in_process_cli, tmp_path):
+        result = CliRunner().invoke(cli, cli_args(tmp_path, "--auth-required"))
+        assert result.exit_code == 0, result.output
+        assert "--auth-required without --auth" in result.output
+
+
+class TestParamTypes:
+    def test_size_accepts_an_integer_and_a_string(self):
+        assert SIZE.convert(2048, None, None) == 2048
+        assert SIZE.convert("2k", None, None) == 2048
+
+    def test_auth_accepts_a_tuple_and_a_string(self):
+        assert AUTH.convert(("bob", "pw"), None, None) == ("bob", "pw")
+        assert AUTH.convert("bob:pw:with:colons", None, None) == ("bob", "pw:with:colons")
+
+
+def test_console_logging_at_debug_keeps_werkzeug_verbose(in_process_cli):
+    werkzeug = logging.getLogger("werkzeug")
+    werkzeug.setLevel(logging.NOTSET)
+    configure_console_logging("debug")
+    assert werkzeug.level == logging.NOTSET
+    configure_console_logging("warning")
+    assert werkzeug.level == logging.WARNING

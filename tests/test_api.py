@@ -306,3 +306,24 @@ class TestAuths:
     def test_form_encoded_bodies_are_accepted(self, http):
         response = http.post("/api/auths", data={"username": "u", "password": "p"})
         assert response.status_code == 201
+
+
+class TestRepeatedHeaders:
+    def test_a_header_repeated_twice_or_more_is_exposed_as_a_list(self, http, server):
+        raw = (
+            b"Subject: repeated\r\nFrom: s@x.org\r\nTo: alice@x.org\r\n"
+            b"X-Tag: one\r\nX-Tag: two\r\nX-Tag: three\r\nX-Single: only\r\n\r\nbody"
+        )
+        server.storage.add_message(
+            box="alice", mail_from="s@x.org", rcpt_to="alice@x.org",
+            rcpt_tos=["alice@x.org"], raw=raw,
+        )  # fmt: skip
+        headers = http.get("/api/alice/repeated").get_json()["headers_map"]
+        assert headers["x-tag"] == ["one", "two", "three"]
+        assert headers["x-single"] == "only"
+
+
+def test_stopping_a_web_server_that_never_started_is_harmless(server):
+    from poubelmail.web import WebServer
+
+    WebServer(server.storage, server.config).stop()

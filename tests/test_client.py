@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from poubelmail_client import (
     PoubelmailClient,
     PoubelmailError,
     WaitTimeoutError,
+    pytest_plugin,
 )
 
 
@@ -302,3 +304,52 @@ class TestConnectionErrors:
 def test_the_fixture_exposes_the_failure_ports(poubelmail_server):
     assert poubelmail_server.noconnect_port == poubelmail_server.smtp_port + 1
     assert poubelmail_server.heloerror_port == poubelmail_server.smtp_port + 2
+
+
+class TestSmallBehaviours:
+    def test_reprs(self, client):
+        assert repr(client) == f"PoubelmailClient({client.base_url!r})"
+        assert repr(client.box("Alice@x.org")) == "Mailbox('alice')"
+
+    def test_none_parameters_are_not_sent(self, client):
+        assert client._request("GET", "/api/health", params={"unused": None})
+
+    def test_wait_ignores_messages_whose_subject_does_not_match_the_regex(self, smtp, client):
+        smtp.send_message(make_message(subject="Something else"))
+        with pytest.raises(WaitTimeoutError):
+            client.wait_for_messages(
+                "alice", subject=re.compile(r"^Welcome"), timeout=0.5, interval=0.1
+            )
+
+
+class TestPluginInProcess:
+    """Run the plugin fixtures in this process, so that their code is measured."""
+
+    def test_an_external_server_is_used_when_poubelmail_url_is_set(
+        self, pytester, monkeypatch, server
+    ):
+        monkeypatch.setenv("POUBELMAIL_URL", f"http://127.0.0.1:{server.config.web_port}/")
+        monkeypatch.setenv("POUBELMAIL_SMTP_PORT", str(server.config.smtp_port))
+        monkeypatch.delenv("POUBELMAIL_SMTP_HOST", raising=False)
+        pytester.makepyfile(
+            f"""
+            def test_external(poubelmail_server):
+                assert poubelmail_server.url == "http://127.0.0.1:{server.config.web_port}"
+                assert poubelmail_server.smtp_host == "127.0.0.1"
+                assert poubelmail_server.smtp_port == {server.config.smtp_port}
+                with poubelmail_server.smtp_connect() as smtp:
+                    assert smtp.noop()[0] == 250
+            """
+        )
+        pytester.runpytest("-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+    def test_tests_are_skipped_when_the_server_is_not_installed(self, pytester, monkeypatch):
+        monkeypatch.delenv("POUBELMAIL_URL", raising=False)
+        monkeypatch.setitem(sys.modules, "poubelmail.cli", None)
+        pytester.makepyfile("def test_it(poubelmail_server): pass")
+        pytester.runpytest("-p", "no:cacheprovider").assert_outcomes(skipped=1)
+
+    def test_free_smtp_port_gives_up_when_no_port_is_suitable(self, monkeypatch):
+        monkeypatch.setattr(pytest_plugin, "_free_port", lambda: 65001)
+        with pytest.raises(RuntimeError, match="three consecutive free ports"):
+            pytest_plugin._free_smtp_port()
