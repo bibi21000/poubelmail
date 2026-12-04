@@ -6,6 +6,7 @@ tests below use them on purpose, so they also exercise the public fixtures.
 
 from __future__ import annotations
 
+import errno
 import smtplib
 from collections.abc import Callable, Iterator
 from email.message import EmailMessage
@@ -47,18 +48,32 @@ def make_server(tmp_path) -> Iterator[Callable[..., Server]]:
     servers: list[Server] = []
 
     def factory(**overrides) -> Server:
-        settings = {
-            "host": "127.0.0.1",
-            "smtp_port": _free_smtp_port(),
-            "web_port": _free_port(),
-            "db_path": str(tmp_path / f"test-{len(servers)}.db"),
-            "hostname": "poubelmail.test",
-        }
-        settings.update(overrides)
-        server = Server(ServerConfig(**settings))
-        server.start()
-        servers.append(server)
-        return server
+        # A free port is only free until somebody else takes it: the port picked by
+        # _free_smtp_port() can be grabbed (typically as the ephemeral source port of another
+        # test's client socket) before the server binds it. Retry with fresh ports in that case,
+        # unless the caller chose the ports.
+        picks_ports = "smtp_port" not in overrides and "web_port" not in overrides
+        for attempt in range(5):
+            settings = {
+                "host": "127.0.0.1",
+                "smtp_port": _free_smtp_port(),
+                "web_port": _free_port(),
+                "db_path": str(tmp_path / f"test-{len(servers)}-{attempt}.db"),
+                "hostname": "poubelmail.test",
+            }
+            settings.update(overrides)
+            server = Server(ServerConfig(**settings))
+            try:
+                server.start()
+            except OSError as exc:
+                server.storage.close()
+                server._release_logs()
+                if exc.errno != errno.EADDRINUSE or not picks_ports or attempt == 4:
+                    raise
+                continue
+            servers.append(server)
+            return server
+        raise AssertionError("unreachable")  # pragma: no cover
 
     yield factory
     for server in servers:

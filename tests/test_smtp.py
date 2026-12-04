@@ -798,6 +798,20 @@ class TestInternals:
         server = make_server(smtp_port=65535)
         assert server.smtp.failure_ports == {}
 
+    def test_make_server_retries_when_the_picked_port_is_taken(self, make_server, monkeypatch):
+        import conftest
+
+        real = conftest._free_smtp_port
+        with socket.socket() as blocker:
+            blocker.bind(("127.0.0.1", 0))
+            taken = blocker.getsockname()[1]
+            ports = iter([taken])
+            monkeypatch.setattr(conftest, "_free_smtp_port", lambda: next(ports, None) or real())
+            server = make_server()
+        assert server.config.smtp_port != taken
+        with smtplib.SMTP("127.0.0.1", server.config.smtp_port, timeout=5) as smtp:
+            assert smtp.noop()[0] == 250
+
     def test_helo_without_a_hostname_is_a_syntax_error(self, server):
         (reply,) = raw_dialog(server.config.smtp_port, "HELO")
         assert reply.startswith("501")
