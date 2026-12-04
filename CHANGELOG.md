@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 - Add other special users for testing exceptions
 - Add special servers for testing exceptions
 
+### Changed
+
+- Update coverage
+
 
 ## [0.6.0] - 2026/12/03
 
