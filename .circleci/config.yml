@@ -83,7 +83,7 @@ jobs:
           command: |
             pip install twine
             twine check --strict dist/*
-            python - <<'PY'
+            python - \<<'PY'
             import glob, zipfile
             names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
             expected = [
