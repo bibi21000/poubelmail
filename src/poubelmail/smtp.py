@@ -6,8 +6,23 @@ Behaviour of the special mailboxes (matched on the local part, case-insensitive)
 * ``boxfull*``   -> ``552 5.2.2`` mailbox full
 * ``errorXXX*``  -> the SMTP error ``XXX`` (400-599), e.g. ``error451`` -> ``451``
 
+Mailboxes that make the *connection or the transaction* fail, to test how a client copes:
+
+* ``disconnect*`` -> the connection is dropped at ``RCPT TO`` without any reply
+  (``smtplib.SMTPServerDisconnected``)
+* ``dataerror*``  -> the message is refused after ``DATA`` (``554`` by default,
+  ``dataerror451`` -> ``451``): ``smtplib.SMTPDataError``
+
+The failures of the greeting and of ``EHLO`` happen before the client names any recipient, so
+they have their own listeners, on the SMTP port + 1 and + 2:
+
+* port + 1 (``noconnect``): ``421`` instead of the ``220`` greeting, then the connection is
+  closed: ``smtplib.SMTPConnectError``
+* port + 2 (``heloerror``): the greeting is fine, ``EHLO`` and ``HELO`` are refused with
+  ``550``: ``smtplib.SMTPHeloError``
+
 Every rejected recipient is recorded as an envelope in the *sender's* mailbox, so the
-rejection of the ``RCPT TO`` command can be checked through the API.
+rejection can be checked through the API, and every simulated failure is written to the logs.
 """
 
 from __future__ import annotations
@@ -18,6 +33,7 @@ import socket
 import ssl
 import time
 import warnings
+from dataclasses import dataclass
 from email.utils import formatdate
 
 from aiosmtpd.controller import Controller
@@ -33,7 +49,7 @@ from poubelmail.address import (
 )
 from poubelmail.config import ServerConfig
 from poubelmail.mailparse import NULL_SENDER_BOX, box_name
-from poubelmail.storage import Storage
+from poubelmail.storage import STAGE_DATA, STAGE_DISCONNECT, STAGE_RCPT, Storage
 
 log = logging.getLogger("poubelmail.smtp")
 
@@ -58,6 +74,48 @@ def special_rejection(box: str, address: str) -> tuple[int, str] | None:
             enhanced = f"{code // 100}.0.0"
             return code, f"{code} {enhanced} <{address}>: Simulated error {code}"
     return None
+
+
+_DATAERROR_RE = re.compile(r"^dataerror(?:([45]\d\d))?")
+DEFAULT_DATAERROR_CODE = 554
+
+#: Replies of the ``noconnect`` and ``heloerror`` listeners.
+NOCONNECT_REPLY = "421 4.3.2 Service not available (simulated noconnect)"
+HELOERROR_REPLY = "550 5.7.1 Helo command rejected (simulated heloerror)"
+
+
+@dataclass(frozen=True)
+class Fault:
+    """A failure simulated by the name of a mailbox."""
+
+    kind: str  # "disconnect" or "dataerror"
+    code: int  # SMTP code of the failure (0 for ``disconnect``: there is no reply)
+
+    @property
+    def data_reply(self) -> str:
+        """Reply to the end of the ``DATA`` phase (``dataerror``)."""
+        return (
+            f"{self.code} {self.code // 100}.6.0 Transaction failed: message refused "
+            f"(simulated dataerror)"
+        )
+
+
+def special_fault(box: str) -> Fault | None:
+    """Return the failure simulated by ``box``, if its name starts with a keyword.
+
+    ``dataerror`` may be followed by an SMTP code from 400 to 599 (``dataerror451``).
+    """
+    if box.startswith("disconnect"):
+        return Fault("disconnect", 0)
+    match = _DATAERROR_RE.match(box)
+    if match:
+        return Fault("dataerror", int(match.group(1) or DEFAULT_DATAERROR_CODE))
+    return None
+
+
+def _is_dataerror(box: str) -> bool:
+    fault = special_fault(box)
+    return fault is not None and fault.kind == "dataerror"
 
 
 def declared_size(mail_options: list[str]) -> int | None:
@@ -112,6 +170,9 @@ class PoubelHandler:
             return "501 5.1.3 Bad recipient address syntax"
         sender = "" if envelope.mail_from == NULL_SENDER else envelope.mail_from
         box = box_name(address)
+        fault = special_fault(box)
+        if fault is not None and fault.kind == "disconnect":
+            return self._simulate_disconnect(server, session, sender, address)
         rejection = special_rejection(box, address)
         if rejection is None:
             size = declared_size(envelope.mail_options)
@@ -136,6 +197,24 @@ class PoubelHandler:
         boxes: dict[str, str] = {}
         for rcpt in envelope.rcpt_tos:
             boxes.setdefault(box_name(rcpt), rcpt)
+
+        # A ``dataerror*`` recipient makes the whole transaction fail (SMTP has a single reply
+        # for the message), so nobody receives it. The sender's box keeps a record.
+        broken = [(rcpt, box) for box, rcpt in boxes.items() if _is_dataerror(box)]
+        if broken:
+            fault = special_fault(broken[0][1])
+            assert fault is not None
+            reply = fault.data_reply
+            for rcpt, _box in broken:
+                self._record_rejection(sender, rcpt, fault.code, reply, stage=STAGE_DATA)
+            log.warning(
+                "simulated dataerror: message from <%s> refused after DATA with %s "
+                "(%d recipient(s) did not receive it)",
+                sender,
+                reply,
+                len(boxes),
+            )
+            return reply
 
         # A message that is too big for any recipient is refused as a whole (SMTP cannot
         # report a per-recipient status after DATA).
@@ -162,10 +241,33 @@ class PoubelHandler:
 
     # ---------------------------------------------------------------- helpers
 
-    def _record_rejection(self, sender: str, rcpt: str, code: int, reply: str) -> None:
+    def _record_rejection(
+        self,
+        sender: str,
+        rcpt: str,
+        code: int | None,
+        reply: str,
+        stage: str = STAGE_RCPT,
+    ) -> None:
         box = box_name(sender) if sender else NULL_SENDER_BOX
-        self.storage.add_rejection(sender=sender, box=box, rcpt_to=rcpt, code=code, reply=reply)
+        self.storage.add_rejection(
+            sender=sender, box=box, rcpt_to=rcpt, code=code, reply=reply, stage=stage
+        )
         log.info("rejected <%s> from <%s>: %s", rcpt, sender, reply)
+
+    def _simulate_disconnect(self, server, session, sender: str, address: str) -> str:
+        """Apply a ``disconnect*`` recipient: drop the connection without any reply."""
+        host = session.peer[0] if session.peer else "unknown"
+        reply = "connection closed without a reply (simulated disconnect)"
+        self._record_rejection(sender, address, None, reply, stage=STAGE_DISCONNECT)
+        log.warning(
+            "simulated disconnect: <%s> asked for it, dropping the connection from %s "
+            "without a reply",
+            address,
+            host,
+        )
+        server.drop_connection()
+        return reply  # never sent: the connection is already gone
 
     def _trace_headers(self, session, envelope, sender: str) -> bytes:
         """Return the ``Return-Path`` and ``Received`` headers added at final delivery."""
@@ -192,6 +294,52 @@ class PoubelSMTP(SMTP):
     authentication required).
     """
 
+    #: Reply that replaces the ``220`` greeting, then the connection is closed (``noconnect``).
+    greeting_refusal: str | None = None
+    #: Reply to every ``EHLO`` and ``HELO`` (``heloerror``).
+    helo_refusal: str | None = None
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._dropped = False
+
+    # ------------------------------------------------------------ simulated failures
+
+    def _peer_host(self) -> str:
+        peer = self.session.peer if self.session else None
+        return str(peer[0]) if peer else "unknown"
+
+    async def _handle_client(self) -> None:
+        if self.greeting_refusal is not None:
+            log.warning("simulated noconnect: refusing the connection from %s", self._peer_host())
+            await self.push(self.greeting_refusal)
+            self._close_connection()
+            return
+        await super()._handle_client()
+
+    async def push(self, status) -> None:
+        if not self._dropped:
+            await super().push(status)
+
+    def drop_connection(self) -> None:
+        """Close the connection now; the reply being prepared is never sent."""
+        self._dropped = True
+        self._close_connection()
+
+    def _close_connection(self) -> None:
+        if self._handler_coroutine is not None and not self._handler_coroutine.done():
+            self._handler_coroutine.cancel()
+        if self.transport is not None:
+            self.transport.close()
+
+    async def _refuse_helo(self, command: str) -> bool:
+        """Refuse ``EHLO`` / ``HELO`` on the ``heloerror`` listener."""
+        if self.helo_refusal is None:
+            return False
+        log.warning("simulated heloerror: refusing %s from %s", command, self._peer_host())
+        await self.push(self.helo_refusal)
+        return True
+
     def _syntax_checks_apply(self, *, need_mail: bool) -> bool:
         session = self.session
         if session is None or not session.host_name:
@@ -209,11 +357,15 @@ class PoubelSMTP(SMTP):
     async def smtp_HELO(self, hostname: str) -> None:
         if hostname and not await self._helo_is_valid("HELO", hostname):
             return
+        if hostname and await self._refuse_helo("HELO"):
+            return
         await super().smtp_HELO(hostname)
 
     @syntax("EHLO hostname")
     async def smtp_EHLO(self, hostname: str) -> None:
         if hostname and not await self._helo_is_valid("EHLO", hostname):
+            return
+        if hostname and await self._refuse_helo("EHLO"):
             return
         await super().smtp_EHLO(hostname)
 
@@ -265,17 +417,38 @@ class PoubelSMTP(SMTP):
 class _PoubelController(Controller):
     """Controller that applies the current size ceiling to every new connection."""
 
-    def __init__(self, handler: PoubelHandler, **kwargs) -> None:
+    def __init__(
+        self, handler: PoubelHandler, smtp_class: type[PoubelSMTP] = PoubelSMTP, **kwargs
+    ) -> None:
         super().__init__(handler, **kwargs)
         self._poubel_handler = handler
+        self._smtp_class = smtp_class
 
     def factory(self) -> SMTP:
         self.SMTP_kwargs["data_size_limit"] = self._poubel_handler.size_ceiling()
-        return PoubelSMTP(self.handler, **self.SMTP_kwargs)
+        return self._smtp_class(self.handler, **self.SMTP_kwargs)
+
+
+class NoConnectSMTP(PoubelSMTP):
+    """Session of the ``noconnect`` listener: ``421`` instead of the greeting, then closed."""
+
+    greeting_refusal = NOCONNECT_REPLY
+
+
+class HeloErrorSMTP(PoubelSMTP):
+    """Session of the ``heloerror`` listener: the greeting is fine, ``EHLO``/``HELO`` fail."""
+
+    helo_refusal = HELOERROR_REPLY
 
 
 class SmtpServer:
-    """Start and stop the SMTP listener in a background thread."""
+    """Start and stop the SMTP listeners in background threads.
+
+    Besides the main port, two listeners simulate the failures that happen before the client
+    names a recipient: ``smtp_port + 1`` refuses the connection (``noconnect``) and
+    ``smtp_port + 2`` refuses ``EHLO`` and ``HELO`` (``heloerror``). When one of these ports is
+    not available, the main server still starts and a warning says what is disabled.
+    """
 
     def __init__(self, storage: Storage, config: ServerConfig) -> None:
         self.config = config
@@ -299,10 +472,49 @@ class SmtpServer:
             data_size_limit=config.max_size,
             ready_timeout=10,
         )
+        self._failure_controllers: list[tuple[str, int, _PoubelController]] = []
+        for name, port, smtp_class in (
+            ("noconnect", config.noconnect_port, NoConnectSMTP),
+            ("heloerror", config.heloerror_port, HeloErrorSMTP),
+        ):
+            controller = _PoubelController(
+                self.handler,
+                smtp_class,
+                hostname=config.host,
+                port=port,
+                server_hostname=self.handler.hostname,
+                ident=f"poubelmail ESMTP {self.handler.hostname}",
+                enable_SMTPUTF8=True,
+                data_size_limit=config.max_size,
+                ready_timeout=10,
+            )
+            self._failure_controllers.append((name, port, controller))
+        #: Ports of the failure listeners that are running (``name -> port``).
+        self.failure_ports: dict[str, int] = {}
 
     def start(self) -> None:
         self._controller.start()
         log.info("SMTP listening on %s:%s", self.config.host, self.config.smtp_port)
+        for name, port, controller in self._failure_controllers:
+            if not 0 < port < 65536:
+                log.warning("the %s simulation is disabled: port %s is not valid", name, port)
+                continue
+            try:
+                controller.start()
+            except Exception as exc:  # the port is busy, or not allowed: not fatal
+                log.warning(
+                    "the %s simulation is disabled: cannot listen on %s:%s (%s)",
+                    name,
+                    self.config.host,
+                    port,
+                    exc,
+                )
+                continue
+            self.failure_ports[name] = port
+            log.info("SMTP %s simulation listening on %s:%s", name, self.config.host, port)
 
     def stop(self) -> None:
+        for name, _port, controller in self._failure_controllers:
+            if name in self.failure_ports:
+                controller.stop(no_assert=True)
         self._controller.stop(no_assert=True)

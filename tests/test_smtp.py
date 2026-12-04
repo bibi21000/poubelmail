@@ -8,6 +8,7 @@ import socket
 import pytest
 
 from conftest import make_message
+from poubelmail.smtp import Fault, special_fault
 from poubelmail_client import PoubelmailClient
 
 
@@ -227,6 +228,220 @@ class TestSpecialUsers:
     def test_rejection_with_null_sender_goes_to_mailer_daemon(self, server, client):
         raw_dialog(server.config.smtp_port, "EHLO t", "MAIL FROM:<>", "RCPT TO:<notexist@x.org>")
         assert client.list_messages("mailer-daemon", kind="rejected")
+
+
+class TestConnectionFailures:
+    """``disconnect*``, ``dataerror*``, ``noconnect*`` and ``heloerror*`` mailboxes."""
+
+    @staticmethod
+    def connect(server) -> smtplib.SMTP:
+        return smtplib.SMTP("127.0.0.1", server.config.smtp_port, timeout=5)
+
+    def send(self, server, to: str, sender: str = "dev@app.test") -> None:
+        with self.connect(server) as smtp:
+            smtp.send_message(make_message(sender=sender, to=to))
+
+    def warnings(self, server) -> list[str]:
+        return [e.message for e in server.logs.entries(level="warning")]
+
+    # ------------------------------------------------------------ disconnect
+
+    def test_disconnect_drops_the_connection(self, server, client):
+        with pytest.raises(smtplib.SMTPServerDisconnected):
+            self.send(server, "disconnect-1@example.com")
+        assert client.list_messages("disconnect-1") == []
+
+    def test_disconnect_is_recorded_for_the_sender_and_logged(self, server, client):
+        with pytest.raises(smtplib.SMTPServerDisconnected):
+            self.send(server, "disconnect-2@example.com", sender="Dev@app.test")
+        (record,) = client.list_messages("dev")
+        assert record.rejected
+        assert record.smtp_code is None
+        assert record.rcpt_to == "disconnect-2@example.com"
+        assert "Connection dropped" in record.subject
+        assert any(
+            "simulated disconnect" in m and "disconnect-2" in m for m in self.warnings(server)
+        )
+
+    def test_disconnect_only_hurts_the_connection_that_names_it(self, server, client):
+        with pytest.raises(smtplib.SMTPServerDisconnected):
+            self.send(server, "disconnect-3@example.com")
+        self.send(server, "alice@example.com")
+        assert len(client.list_messages("alice")) == 1
+
+    def test_disconnect_after_a_valid_recipient_delivers_nothing(self, server, client):
+        with self.connect(server) as smtp:
+            smtp.ehlo()
+            smtp.mail("dev@app.test")
+            assert smtp.rcpt("alice@example.com")[0] == 250
+            with pytest.raises(smtplib.SMTPServerDisconnected):
+                smtp.rcpt("disconnect-4@example.com")
+        assert client.list_messages("alice") == []
+
+    def test_disconnect_with_the_null_sender_goes_to_mailer_daemon(self, server, client):
+        replies = raw_dialog(
+            server.config.smtp_port, "EHLO t", "MAIL FROM:<>", "RCPT TO:<disconnect-5@x.org>"
+        )
+        assert replies[-1] == ""  # no reply to RCPT TO: the connection is closed
+        assert client.list_messages("mailer-daemon", kind="rejected")
+
+    # ------------------------------------------------------------ dataerror
+
+    def test_dataerror_raises_smtp_data_error_with_554(self, server, client):
+        with pytest.raises(smtplib.SMTPDataError) as info:
+            self.send(server, "dataerror-1@example.com")
+        assert info.value.smtp_code == 554
+        assert b"simulated dataerror" in info.value.smtp_error
+        assert client.list_messages("dataerror-1") == []
+
+    @pytest.mark.parametrize("code", [421, 451, 452, 500, 550, 554])
+    def test_dataerror_accepts_a_code(self, server, code):
+        with pytest.raises(smtplib.SMTPDataError) as info:
+            self.send(server, f"dataerror{code}@example.com")
+        assert info.value.smtp_code == code
+
+    @pytest.mark.parametrize("name", ["dataerror99", "dataerror250", "dataerror999"])
+    def test_dataerror_ignores_an_invalid_code(self, server, name):
+        with pytest.raises(smtplib.SMTPDataError) as info:
+            self.send(server, f"{name}@example.com")
+        assert info.value.smtp_code == 554
+
+    def test_dataerror_accepts_the_recipient_and_fails_after_data(self, server):
+        with self.connect(server) as smtp:
+            smtp.ehlo()
+            smtp.mail("dev@app.test")
+            assert smtp.rcpt("dataerror-2@example.com")[0] == 250
+            assert smtp.docmd("DATA")[0] == 354
+
+    def test_dataerror_refuses_the_message_for_every_recipient(self, server, client):
+        with self.connect(server) as smtp, pytest.raises(smtplib.SMTPDataError):
+            smtp.sendmail(
+                "dev@app.test",
+                ["alice@example.com", "dataerror-3@example.com"],
+                "Subject: both\r\n\r\nbody\r\n",
+            )
+        assert client.list_messages("alice") == []
+
+    def test_dataerror_is_recorded_for_the_sender_and_logged(self, server, client):
+        with pytest.raises(smtplib.SMTPDataError):
+            self.send(server, "dataerror451-4@example.com", sender="Dev@app.test")
+        (record,) = client.list_messages("dev")
+        assert record.rejected
+        assert record.smtp_code == 451
+        assert "DATA" in record.subject
+        assert any("simulated dataerror" in m and "451" in m for m in self.warnings(server))
+
+    def test_connection_survives_a_dataerror(self, server, client):
+        with self.connect(server) as smtp:
+            with pytest.raises(smtplib.SMTPDataError):
+                smtp.send_message(make_message(to="dataerror-5@example.com"))
+            smtp.send_message(make_message(subject="next", to="alice@example.com"))
+        assert len(client.list_messages("alice")) == 1
+
+    # ------------------------------------------------------------ noconnect (port + 1)
+
+    def test_noconnect_port_refuses_the_connection(self, server):
+        with pytest.raises(smtplib.SMTPConnectError) as info:
+            smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
+        assert info.value.smtp_code == 421
+        assert b"simulated noconnect" in info.value.smtp_error
+
+    def test_noconnect_port_refuses_every_connection(self, server):
+        for _ in range(3):
+            with pytest.raises(smtplib.SMTPConnectError):
+                smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
+
+    def test_noconnect_port_is_smtp_port_plus_one(self, server):
+        assert server.config.noconnect_port == server.config.smtp_port + 1
+
+    def test_noconnect_does_not_disturb_the_main_port(self, server, client):
+        with pytest.raises(smtplib.SMTPConnectError):
+            smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
+        self.send(server, "alice@example.com")
+        assert len(client.list_messages("alice")) == 1
+
+    def test_noconnect_is_logged(self, server):
+        with pytest.raises(smtplib.SMTPConnectError):
+            smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
+        assert any("simulated noconnect: refusing" in m for m in self.warnings(server))
+
+    # ------------------------------------------------------------ heloerror (port + 2)
+
+    def test_heloerror_port_refuses_ehlo_and_helo(self, server):
+        smtp = smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5)  # greeting ok
+        with smtp, pytest.raises(smtplib.SMTPHeloError) as info:
+            smtp.send_message(make_message(to="alice@example.com"))
+        assert info.value.smtp_code == 550
+        assert b"simulated heloerror" in info.value.smtp_error
+
+    def test_heloerror_port_keeps_the_session_open(self, server):
+        with smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5) as smtp:
+            assert smtp.ehlo()[0] == 550
+            assert smtp.helo()[0] == 550
+            assert smtp.mail("dev@app.test")[0] == 503  # no valid EHLO/HELO: bad sequence
+            assert smtp.noop()[0] == 250
+
+    def test_heloerror_port_is_smtp_port_plus_two(self, server):
+        assert server.config.heloerror_port == server.config.smtp_port + 2
+
+    def test_heloerror_does_not_disturb_the_main_port(self, server, client):
+        smtp = smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5)
+        with smtp, pytest.raises(smtplib.SMTPHeloError):
+            smtp.ehlo_or_helo_if_needed()
+        self.send(server, "alice@example.com")
+        assert len(client.list_messages("alice")) == 1
+
+    def test_heloerror_is_logged(self, server):
+        with smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5) as smtp:
+            smtp.ehlo()
+        assert any("simulated heloerror: refusing EHLO" in m for m in self.warnings(server))
+
+    def test_the_failure_ports_do_not_store_anything(self, server, client):
+        raw_dialog(server.config.heloerror_port, "EHLO t", "MAIL FROM:<a@b.org>")
+        assert client.boxes() == []
+
+    def test_a_busy_failure_port_disables_only_that_simulation(self, make_server):
+        from poubelmail_client.pytest_plugin import _free_smtp_port
+
+        base = _free_smtp_port()
+        with socket.socket() as blocker:
+            blocker.bind(("127.0.0.1", base + 1))
+            blocker.listen()
+            server = make_server(smtp_port=base)
+            assert server.smtp.failure_ports == {"heloerror": base + 2}
+            with smtplib.SMTP("127.0.0.1", base, timeout=5) as smtp:
+                assert smtp.noop()[0] == 250
+        assert any("noconnect simulation is disabled" in m for m in self.warnings(server))
+
+    # ------------------------------------------------------------ names
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("disconnect", True),
+            ("disconnect1", True),
+            ("dataerror", True),
+            ("noconnect", False),
+            ("heloerror", False),
+            ("helo", False),
+            ("data", False),
+        ],
+    )
+    def test_names_are_matched_on_the_prefix(self, name, expected):
+        assert (special_fault(name) is not None) is expected
+
+    def test_special_fault_parsing(self):
+        assert special_fault("dataerror") == Fault("dataerror", 554)
+        assert special_fault("dataerror451x") == Fault("dataerror", 451)
+        assert special_fault("disconnect421") == Fault("disconnect", 0)
+        assert special_fault("noconnect") is None
+        assert special_fault("heloerror") is None
+        assert special_fault("error451") is None
+        assert special_fault("alice") is None
+
+    def test_mixed_case_names_work(self, server):
+        with pytest.raises(smtplib.SMTPServerDisconnected):
+            self.send(server, "DisConnect@example.com")
 
 
 class TestSizeLimits:

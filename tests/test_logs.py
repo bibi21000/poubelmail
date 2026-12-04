@@ -18,7 +18,7 @@ from poubelmail.cli import CAPTURED_LOGGERS, Server
 from poubelmail.config import ServerConfig
 from poubelmail.logbuffer import LogBuffer
 from poubelmail_client import PoubelmailClient, PoubelmailError
-from poubelmail_client.pytest_plugin import _free_port
+from poubelmail_client.pytest_plugin import _free_port, _free_smtp_port
 
 
 def unique(prefix: str = "t") -> str:
@@ -150,13 +150,13 @@ class TestLogsApi:
         data = http.get("/api/logs?level=info&q=poubelmail.").get_json()
         entry = data["entries"][0]
         assert set(entry) == {"id", "timestamp", "time", "level", "logger", "message"}
-        messages = {e["logger"]: e["message"] for e in data["entries"]}
-        assert (
-            f"SMTP listening on 127.0.0.1:{server.config.smtp_port}" in messages["poubelmail.smtp"]
-        )
-        assert (
-            f"web UI and API on http://127.0.0.1:{server.config.web_port}"
-            in messages["poubelmail.web"]
+        smtp_messages = [e["message"] for e in data["entries"] if e["logger"] == "poubelmail.smtp"]
+        web_messages = [e["message"] for e in data["entries"] if e["logger"] == "poubelmail.web"]
+        assert f"SMTP listening on 127.0.0.1:{server.config.smtp_port}" in smtp_messages
+        assert any(f"{server.config.noconnect_port}" in m for m in smtp_messages)
+        assert any(f"{server.config.heloerror_port}" in m for m in smtp_messages)
+        assert f"web UI and API on http://127.0.0.1:{server.config.web_port}" in " ".join(
+            web_messages
         )
         assert data["capacity"] == 2000
         assert data["last_id"] >= entry["id"]
@@ -261,7 +261,7 @@ class TestWhatIsLogged:
 class TestLifecycle:
     def test_the_buffer_is_attached_while_the_server_runs_only(self):
         config = ServerConfig(
-            smtp_port=_free_port(), web_port=_free_port(), db_path=":memory:", log_buffer=50
+            smtp_port=_free_smtp_port(), web_port=_free_port(), db_path=":memory:", log_buffer=50
         )
         server = Server(config)
         assert server.logs.capacity == 50

@@ -1,0 +1,151 @@
+# CircleCI pipeline of poubelmail.
+#
+#   lint ──┬─> test (Python 3.10 ... 3.14, in parallel) ──> build (wheel + sdist)
+#          └─> docker-image (build the image, start it, send a mail through it)
+#
+# Nothing here needs a secret or a context: the pipeline only checks the project.
+version: 2.1
+
+executors:
+  python:
+    description: Official CircleCI "next-gen" Python image (cimg/python).
+    parameters:
+      version:
+        description: Python minor version, which follows the patch releases (3.13 -> 3.13.x).
+        type: string
+        default: "3.13"
+    docker:
+      - image: cimg/python:<< parameters.version >>
+    resource_class: medium
+    working_directory: ~/project
+
+commands:
+  install:
+    description: Install poubelmail and its development tools, with a cache of the pip downloads.
+    steps:
+      - run:
+          name: Record the Python version (cache key)
+          command: python --version > /tmp/python-version
+      - restore_cache:
+          keys:
+            - pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "pyproject.toml" }}
+            - pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-
+      - run:
+          name: Install the project with the dev extras
+          command: pip install --upgrade pip && pip install -e ".[dev]"
+      - save_cache:
+          key: pip-v1-{{ arch }}-{{ checksum "/tmp/python-version" }}-{{ checksum "pyproject.toml" }}
+          paths:
+            - ~/.cache/pip
+
+jobs:
+  lint:
+    executor: python
+    steps:
+      - checkout
+      - install
+      - run:
+          name: ruff check
+          command: ruff check .
+      - run:
+          name: ruff format --check
+          command: ruff format --check .
+
+  test:
+    parameters:
+      python-version:
+        type: string
+    executor:
+      name: python
+      version: << parameters.python-version >>
+    steps:
+      - checkout
+      - install
+      - run:
+          name: pytest
+          command: pytest -p no:cacheprovider --junitxml=test-results/pytest/junit.xml
+      # Feeds the "Tests" tab of the job and the test insights of CircleCI.
+      - store_test_results:
+          path: test-results
+      - store_artifacts:
+          path: test-results
+
+  build:
+    executor: python
+    steps:
+      - checkout
+      - install
+      - run:
+          name: Build the wheel and the source distribution
+          command: python -m build --sdist --wheel
+      - run:
+          name: Check the distributions
+          command: |
+            pip install twine
+            twine check --strict dist/*
+            python - <<'PY'
+            import glob, zipfile
+            names = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+            expected = [
+                "poubelmail/static/index.html",
+                "poubelmail/static/logo.png",
+                "poubelmail/static/favicon.ico",
+                "poubelmail_client/__init__.py",
+            ]
+            missing = [name for name in expected if name not in names]
+            assert not missing, f"missing from the wheel: {missing}"
+            PY
+      - run:
+          name: Install the wheel in a clean environment and start the CLI
+          command: |
+            python -m venv /tmp/clean
+            /tmp/clean/bin/pip install "$(ls dist/*.whl)[server]"
+            /tmp/clean/bin/poubelmail --help
+            /tmp/clean/bin/python -c "import poubelmail_client"
+      - store_artifacts:
+          path: dist
+
+  docker-image:
+    description: Build the Docker image, run it, and check it end to end.
+    machine:
+      image: ubuntu-2404:current
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Build the image
+          command: docker build -t poubelmail:ci .
+      - run:
+          name: Start the container and wait until its health check passes
+          command: |
+            docker run -d --name poubelmail \
+              -p 127.0.0.1:9025:9025 -p 127.0.0.1:9026:9026 -p 127.0.0.1:9027:9027 \
+              -p 127.0.0.1:9080:9080 poubelmail:ci
+            for _ in $(seq 1 30); do
+              status=$(docker inspect --format '{{.State.Health.Status}}' poubelmail)
+              [ "$status" = healthy ] && exit 0
+              sleep 2
+            done
+            echo "the container is not healthy (last status: $status)"
+            exit 1
+      - run:
+          name: Send a mail through the container and read it back
+          command: python3 .circleci/smoke_test_docker.py
+      - run:
+          name: Container logs
+          command: docker logs poubelmail
+          when: always
+
+workflows:
+  ci:
+    jobs:
+      - lint
+      - test:
+          requires: [lint]
+          matrix:
+            parameters:
+              python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+      - build:
+          requires: [lint, test]
+      - docker-image:
+          requires: [lint]

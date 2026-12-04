@@ -5,6 +5,8 @@ The `Dockerfile` builds a small image (Python slim, non-root user) that runs `po
 | Inside the container | Value |
 | --- | --- |
 | SMTP port | `9025` |
+| SMTP port simulating a refused connection (`SMTPConnectError`) | `9026` (SMTP port + 1) |
+| SMTP port simulating a refused `EHLO` (`SMTPHeloError`) | `9027` (SMTP port + 2) |
 | Web UI and API port | `9080` |
 | Database | `/data/poubelmail.db` (volume `/data`) |
 | User | `poubelmail` (uid 10001) |
@@ -21,7 +23,8 @@ make docker-build TAG=0.1.0        # another tag
 
 ```console
 docker run --rm --name poubelmail \
-    -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 \
+    -p 127.0.0.1:9025:9025 -p 127.0.0.1:9026:9026 -p 127.0.0.1:9027:9027 \
+    -p 127.0.0.1:9080:9080 \
     -v poubelmail-data:/data \
     poubelmail:latest
 ```
@@ -29,6 +32,8 @@ docker run --rm --name poubelmail \
 `make docker-run` does the same. Then:
 
 - SMTP: `localhost:9025`
+- SMTP failure simulation: `localhost:9026` (connection refused) and `localhost:9027` (`EHLO` refused), see the
+  [README](../README.md#connection-and-transaction-failures); publish them only if you use them
 - web UI and API: <http://localhost:9080>
 
 Binding the published ports to `127.0.0.1` keeps the service reachable from your machine only.
@@ -40,7 +45,8 @@ The server inside the container listens on `0.0.0.0` (that is what makes the pub
 Pass options as environment variables (`-e`) or as arguments after the image name:
 
 ```console
-docker run --rm -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 -v poubelmail-data:/data \
+docker run --rm -p 127.0.0.1:9025:9025 -p 127.0.0.1:9026:9026 -p 127.0.0.1:9027:9027 \
+    -p 127.0.0.1:9080:9080 -v poubelmail-data:/data \
     -e POUBELMAIL_MAX_SIZE=1M \
     -e POUBELMAIL_RETENTION_DAYS=7 \
     -e POUBELMAIL_MAX_MESSAGES=1000 \
@@ -61,6 +67,8 @@ docker run --rm -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 -v poubelmail-data
 
 The listening ports and `POUBELMAIL_HOST` / `POUBELMAIL_DB` are already set by the image. To use other
 ports on your machine, change the *published* port (`-p 127.0.0.1:2525:9025`) and leave the container ports alone.
+The two failure ports are always the SMTP port + 1 and + 2 *inside* the container (`9026`, `9027`): if you
+publish the SMTP port as `2525`, publish them as `2526` and `2527` so that your tests can keep the same convention.
 
 ### Data
 
@@ -99,6 +107,8 @@ services:
     image: poubelmail:latest
     ports:
       - "127.0.0.1:9025:9025"
+      - "127.0.0.1:9026:9026"
+      - "127.0.0.1:9027:9027"
       - "127.0.0.1:9080:9080"
     volumes:
       - poubelmail-data:/data
@@ -110,8 +120,8 @@ volumes:
   poubelmail-data:
 ```
 
-Other containers of the same Compose project reach it at `poubelmail:9025` (SMTP) and
-`poubelmail:9080` (API), without publishing any port.
+Other containers of the same Compose project reach it at `poubelmail:9025` (SMTP, and `9026` / `9027` for the
+failure simulation) and `poubelmail:9080` (API), without publishing any port.
 
 ### Using it from the tests
 
@@ -166,6 +176,8 @@ Edit `/etc/default/poubelmail` (`NAME=value`, no quotes), then `sudo systemctl r
 | `POUBELMAIL_VOLUME` | `poubelmail-data` | Docker volume holding the database |
 | `POUBELMAIL_HOST_BIND` | `127.0.0.1` | Host address the ports are published on |
 | `POUBELMAIL_HOST_SMTP_PORT` | `9025` | SMTP port on the host |
+| `POUBELMAIL_HOST_NOCONNECT_PORT` | `9026` | Host port of the refused-connection simulation (container port `9026`) |
+| `POUBELMAIL_HOST_HELOERROR_PORT` | `9027` | Host port of the refused-`EHLO` simulation (container port `9027`) |
 | `POUBELMAIL_HOST_WEB_PORT` | `9080` | Web UI and API port on the host |
 | `POUBELMAIL_MAX_SIZE`, `POUBELMAIL_RETENTION_DAYS`, `POUBELMAIL_MAX_MESSAGES`, `POUBELMAIL_HOSTNAME`, `POUBELMAIL_AUTH_REQUIRED`, `POUBELMAIL_AUTH`, `POUBELMAIL_LOG_LEVEL`, `POUBELMAIL_LOG_BUFFER` | image defaults | Forwarded to the container when they are set |
 

@@ -39,6 +39,16 @@ class PoubelmailServerInfo:
     smtp_port: int
     client: PoubelmailClient
 
+    @property
+    def noconnect_port(self) -> int:
+        """SMTP port whose connections are refused in the greeting (``SMTPConnectError``)."""
+        return self.smtp_port + 1
+
+    @property
+    def heloerror_port(self) -> int:
+        """SMTP port whose ``EHLO`` / ``HELO`` are refused (``SMTPHeloError``)."""
+        return self.smtp_port + 2
+
     def smtp_connect(self):
         """Return a connected :class:`smtplib.SMTP` (the caller closes it)."""
         import smtplib
@@ -50,6 +60,23 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _free_smtp_port() -> int:
+    """A free port whose two successors are free too (the failure listeners use them)."""
+    for _ in range(50):
+        base = _free_port()
+        if base > 65000:
+            continue
+        with contextlib.ExitStack() as stack:
+            try:
+                for port in (base + 1, base + 2):
+                    sock = stack.enter_context(socket.socket())
+                    sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return base
+    raise RuntimeError("cannot find three consecutive free ports")
 
 
 @pytest.fixture(scope="session")
@@ -79,7 +106,7 @@ def poubelmail_server() -> Iterator[PoubelmailServerInfo]:
 
     config = ServerConfig(
         host="127.0.0.1",
-        smtp_port=_free_port(),
+        smtp_port=_free_smtp_port(),
         web_port=_free_port(),
         db_path=":memory:",
         max_messages=0,

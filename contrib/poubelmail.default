@@ -10,6 +10,9 @@
 # 127.0.0.1 makes the service reachable from this machine only; use 0.0.0.0 to open it.
 #POUBELMAIL_HOST_BIND=127.0.0.1
 #POUBELMAIL_HOST_SMTP_PORT=9025
+# Failure simulation ports: SMTP port + 1 refuses the connection, + 2 refuses EHLO/HELO.
+#POUBELMAIL_HOST_NOCONNECT_PORT=9026
+#POUBELMAIL_HOST_HELOERROR_PORT=9027
 #POUBELMAIL_HOST_WEB_PORT=9080
 
 # --- Settings forwarded to poubelmail (same names as in `poubelmail --help`) ---------------

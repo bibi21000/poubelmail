@@ -261,6 +261,12 @@ def cli(
       notexist*   rejected: user unknown (550)
       boxfull*    rejected: mailbox full (552)
       errorXXX*   rejected with the SMTP error XXX (e.g. error451)
+    Other special mailboxes make the connection fail:
+      disconnect* the connection is dropped without a reply (SMTPServerDisconnected)
+      dataerror*  the message is refused after DATA, 554 or dataerrorXXX (SMTPDataError)
+    Two more ports simulate the failures that come before any recipient:
+      SMTP port + 1   refuses the connection with 421 (SMTPConnectError)
+      SMTP port + 2   refuses EHLO and HELO with 550 (SMTPHeloError)
     The envelope of a rejected message is stored in the sender's mailbox.
     Invalid addresses (such as <alice> or <a..b@x.org>) are refused with 501.
     """
@@ -296,9 +302,11 @@ def cli(
         server.start()
     except OSError as exc:
         raise click.ClickException(f"cannot start the server: {exc}") from exc
+    failures = ", ".join(f"{name} {port}" for name, port in server.smtp.failure_ports.items())
     click.echo(
         f"poubelmail {__version__}: SMTP {host}:{smtp_port} | "
         f"web http://{host}:{web_port} | db {db_path}"
+        + (f" | failure ports: {failures}" if failures else "")
     )
     try:
         stop.wait()

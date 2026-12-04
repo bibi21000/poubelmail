@@ -297,3 +297,8 @@ class TestConnectionErrors:
         monkeypatch.setattr("urllib.request.urlopen", reset)
         with pytest.raises(PoubelmailError, match="cannot reach"):
             PoubelmailClient("http://127.0.0.1:1").health()
+
+
+def test_the_fixture_exposes_the_failure_ports(poubelmail_server):
+    assert poubelmail_server.noconnect_port == poubelmail_server.smtp_port + 1
+    assert poubelmail_server.heloerror_port == poubelmail_server.smtp_port + 2

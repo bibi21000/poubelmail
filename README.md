@@ -20,7 +20,8 @@ your own machine or on a trusted network.
   (see [Invalid addresses](#invalid-addresses)).
 - **Several recipients**: each mailbox gets one copy; a rejected recipient does not prevent the others from
   receiving the message.
-- **Failure simulation** with special mailboxes (see below): unknown user, full mailbox, any SMTP error code.
+- **Failure simulation** with special mailboxes (see below): unknown user, full mailbox, any SMTP error code,
+  dropped connection, refused message, and two extra ports for a refused connection and a refused `EHLO`.
 - **Rejected envelopes are kept** in the sender's mailbox, so a test can check what the server refused.
 - **Retention**: messages are deleted after 30 days (default) and the total is capped at 200 (default).
   Storage is a SQLite database.
@@ -43,6 +44,47 @@ The local part of the recipient address decides what happens (case-insensitive):
 | `errorXXX` (`XXX` from 400 to 599) | the error `XXX`, e.g. `error451@x.org` → `451 4.0.0` |
 
 Anything else (including `error`, `error99` or `error250`) is a regular mailbox.
+
+### Connection and transaction failures
+
+These simulations check how your application copes with each `smtplib` exception.
+
+**By recipient**, on the normal SMTP port (matched on the prefix, ignoring case):
+
+| Recipient starts with | What the server does | `smtplib` exception on the client |
+| --- | --- | --- |
+| `disconnect` | drops the connection at `RCPT TO`, without any reply | `SMTPServerDisconnected` |
+| `dataerror` | accepts `RCPT TO`, then refuses the message after `DATA`: `554 5.6.0`, or the code that follows (`dataerror451` → `451`, 400 to 599) | `SMTPDataError` |
+
+**By port**: the greeting and `EHLO` come before the client names any recipient, so a recipient cannot trigger
+them. Two more listeners, always on the SMTP port **+ 1** and **+ 2** (`9026` and `9027` by default), do it for
+every connection they receive:
+
+| Port | What the server does | `smtplib` exception on the client |
+| --- | --- | --- |
+| SMTP port + 1 (`noconnect`) | replies `421 4.3.2` instead of the `220` greeting, and closes the connection | `SMTPConnectError` |
+| SMTP port + 2 (`heloerror`) | accepts the connection, then refuses `EHLO` and `HELO` with `550 5.7.1` | `SMTPHeloError` |
+
+```python
+with pytest.raises(smtplib.SMTPConnectError):
+    smtplib.SMTP("localhost", 9026)
+
+with smtplib.SMTP("localhost", 9027) as smtp, pytest.raises(smtplib.SMTPHeloError):
+    smtp.send_message(msg)          # sends EHLO, then HELO: both are refused
+```
+
+The `poubelmail_server` pytest fixture has `noconnect_port` and `heloerror_port`. If one of these ports is already
+used, the server still starts, the other simulation keeps working, and a warning in the logs says which one is off.
+
+Things to know:
+
+- **`dataerror` refuses the whole message**, as SMTP has a single reply for the message: a valid recipient of the
+  same message does not receive it either.
+- **Where it is visible.** `disconnect` and `dataerror` are recorded in the **sender's** mailbox, like the other
+  rejections (`kind: "rejected"`; `smtp_code` is `null` for `disconnect`, which has no reply). All the
+  simulations write a `warning` that starts with `simulated` to the server logs. The two failure ports store
+  nothing (there is no envelope yet). No bounce message is generated: a real server reports these failures
+  synchronously to the client, which is what the exceptions above show.
 
 ## Invalid addresses
 
@@ -162,6 +204,9 @@ make build         # wheel and source distribution in dist/
 make help          # every target
 ```
 
+The CI pipeline is in `.circleci/config.yml`: ruff, the tests on Python 3.10 to 3.14, the build of the wheel and
+of the source distribution, and a smoke test of the Docker image.
+
 Layout:
 
 ```text
@@ -169,6 +214,7 @@ src/poubelmail/          the server (SMTP, storage, REST API, web UI, CLI)
 src/poubelmail_client/   the API client and the pytest plugin (standard library only)
 tests/                   the test suite
 contrib/                 systemd unit and its settings file
+.circleci/               CircleCI pipeline
 docs/                    documentation
 ```
 

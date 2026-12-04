@@ -94,9 +94,34 @@ class BoxSummary:
     max_size: int | None
 
 
-def build_rejection_raw(mail_from: str, rcpt_to: str, code: int, reply: str) -> bytes:
-    """Build the pseudo-message stored in the sender's box when a recipient is rejected."""
-    subject = f"Rejected: RCPT TO:<{rcpt_to}> ({code})"
+#: Phases of an SMTP session in which a recipient or a message can be refused.
+STAGE_RCPT = "RCPT TO"
+STAGE_DATA = "DATA"
+STAGE_DISCONNECT = "disconnect"
+
+
+def build_rejection_raw(
+    mail_from: str,
+    rcpt_to: str,
+    code: int | None,
+    reply: str,
+    stage: str = STAGE_RCPT,
+) -> bytes:
+    """Build the pseudo-message stored in the sender's box when a recipient is rejected.
+
+    ``stage`` tells which part of the session failed: the ``RCPT TO`` command, the ``DATA``
+    phase (the whole message was refused) or the connection itself, dropped without any reply
+    (``code`` is then ``None``).
+    """
+    if stage == STAGE_DISCONNECT:
+        subject = f"Connection dropped: RCPT TO:<{rcpt_to}>"
+        summary = "The SMTP server closed the connection without replying."
+    elif stage == STAGE_DATA:
+        subject = f"Rejected: DATA after RCPT TO:<{rcpt_to}> ({code})"
+        summary = "The SMTP server refused the message after DATA, for all its recipients."
+    else:
+        subject = f"Rejected: RCPT TO:<{rcpt_to}> ({code})"
+        summary = "The SMTP server rejected a recipient of this envelope."
     lines = [
         f"Subject: {subject}",
         f"From: poubelmail <{mail_from or ''}>",
@@ -104,10 +129,10 @@ def build_rejection_raw(mail_from: str, rcpt_to: str, code: int, reply: str) -> 
         "X-Poubelmail-Rejected: yes",
         f"X-Poubelmail-Mail-From: {mail_from}",
         f"X-Poubelmail-Rcpt-To: {rcpt_to}",
-        f"X-Poubelmail-Smtp-Code: {code}",
+        f"X-Poubelmail-Smtp-Code: {code if code is not None else ''}",
         "Content-Type: text/plain; charset=utf-8",
         "",
-        "The SMTP server rejected a recipient of this envelope.",
+        summary,
         "",
         f"MAIL FROM: <{mail_from}>",
         f"RCPT TO:   <{rcpt_to}>",
@@ -197,14 +222,23 @@ class Storage:
             self.purge()
         return message_id
 
-    def add_rejection(self, *, sender: str, box: str, rcpt_to: str, code: int, reply: str) -> int:
-        """Record a rejected recipient in the sender's box (``box``)."""
+    def add_rejection(
+        self,
+        *,
+        sender: str,
+        box: str,
+        rcpt_to: str,
+        code: int | None,
+        reply: str,
+        stage: str = STAGE_RCPT,
+    ) -> int:
+        """Record a rejected recipient (or message) in the sender's box (``box``)."""
         return self.add_message(
             box=box,
             mail_from=sender,
             rcpt_to=rcpt_to,
             rcpt_tos=[rcpt_to],
-            raw=build_rejection_raw(sender, rcpt_to, code, reply),
+            raw=build_rejection_raw(sender, rcpt_to, code, reply, stage),
             kind=KIND_REJECTED,
             smtp_code=code,
             smtp_reply=reply,

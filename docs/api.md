@@ -296,7 +296,8 @@ A `Message` has `id`, `box`, `kind`, `received_at` (aware `datetime`), `mail_fro
 `from_`, `to`, `subject`, `size`, `headers` (list of `(name, value)`), `text`, `html`, `attachments`
 (`Attachment(index, filename, content_type, size)`) and `raw`; `message.header("X-Foo")` returns a header
 value and `message.header_all("Received")` every value. For a rejected envelope, `message.rejected` is true and
-`smtp_code` / `smtp_reply` hold the refusal.
+`smtp_code` / `smtp_reply` hold the refusal (`smtp_code` is `None` when the server dropped the connection
+without a reply: `disconnect*` mailboxes, see the README).
 
 Errors derive from `PoubelmailError` (`.status` is the HTTP status): `NotFoundError` for a 404.
 
@@ -341,7 +342,7 @@ Installing the package registers the plugin automatically (`pytest11` entry poin
 
 | Fixture | Scope | Description |
 | --- | --- | --- |
-| `poubelmail_server` | session | `PoubelmailServerInfo` with `url`, `smtp_host`, `smtp_port`, `client` and `smtp_connect()` |
+| `poubelmail_server` | session | `PoubelmailServerInfo` with `url`, `smtp_host`, `smtp_port`, `noconnect_port` (`smtp_port + 1`), `heloerror_port` (`smtp_port + 2`), `client` and `smtp_connect()` |
 | `poubelmail_client` | function | the `PoubelmailClient` of that server |
 | `poubelmail_box` | function | a unique, empty `Mailbox` (`test-<random>`), cleared after the test |
 

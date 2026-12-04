@@ -50,12 +50,11 @@ build: ## Build the wheel and the source distribution into dist/
 
 dist: build ## Alias of build
 
-pypitest: build
+pypitest: dist
 	$(BIN)/python -m twine upload --repository testpypi --verbose dist/*
 
 pypi:
 	$(BIN)/python -m twine upload --repository pypi --verbose dist/*
-
 
 clean: ## Remove build artifacts and caches
 	rm -rf build dist src/*.egg-info .pytest_cache .ruff_cache
@@ -65,7 +64,9 @@ docker-build: ## Build the Docker image (IMAGE:TAG)
 	docker build -t $(IMAGE):$(TAG) .
 
 docker-run: ## Run the Docker image in the foreground
-	docker run --rm --name poubelmail -p 127.0.0.1:9025:9025 -p 127.0.0.1:9080:9080 \
+	docker run --rm --name poubelmail \
+		-p 127.0.0.1:9025:9025 -p 127.0.0.1:9026:9026 -p 127.0.0.1:9027:9027 \
+		-p 127.0.0.1:9080:9080 \
 		-v poubelmail-data:/data $(IMAGE):$(TAG)
 
 install-service: ## Install and start the systemd service (needs root, see docs/docker.md)

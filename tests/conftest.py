@@ -15,7 +15,7 @@ import pytest
 from poubelmail.cli import Server
 from poubelmail.config import ServerConfig
 from poubelmail_client import PoubelmailClient
-from poubelmail_client.pytest_plugin import _free_port
+from poubelmail_client.pytest_plugin import _free_port, _free_smtp_port
 
 
 def make_message(
@@ -49,7 +49,7 @@ def make_server(tmp_path) -> Iterator[Callable[..., Server]]:
     def factory(**overrides) -> Server:
         settings = {
             "host": "127.0.0.1",
-            "smtp_port": _free_port(),
+            "smtp_port": _free_smtp_port(),
             "web_port": _free_port(),
             "db_path": str(tmp_path / f"test-{len(servers)}.db"),
             "hostname": "poubelmail.test",

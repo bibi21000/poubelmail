@@ -13,3 +13,4 @@ dist/
 tests/
 docs/
 contrib/
+.circleci

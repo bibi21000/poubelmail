@@ -11,6 +11,8 @@ Type=simple
 Environment=POUBELMAIL_IMAGE=poubelmail:latest
 Environment=POUBELMAIL_HOST_BIND=127.0.0.1
 Environment=POUBELMAIL_HOST_SMTP_PORT=9025
+Environment=POUBELMAIL_HOST_NOCONNECT_PORT=9026
+Environment=POUBELMAIL_HOST_HELOERROR_PORT=9027
 Environment=POUBELMAIL_HOST_WEB_PORT=9080
 Environment=POUBELMAIL_VOLUME=poubelmail-data
 EnvironmentFile=-/etc/default/poubelmail
@@ -20,6 +22,8 @@ EnvironmentFile=-/etc/default/poubelmail
 ExecStartPre=-/usr/bin/docker rm -f poubelmail
 ExecStart=/usr/bin/docker run --rm --name poubelmail \
     -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_SMTP_PORT}:9025 \
+    -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_NOCONNECT_PORT}:9026 \
+    -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_HELOERROR_PORT}:9027 \
     -p ${POUBELMAIL_HOST_BIND}:${POUBELMAIL_HOST_WEB_PORT}:9080 \
     -v ${POUBELMAIL_VOLUME}:/data \
     -e POUBELMAIL_MAX_SIZE \

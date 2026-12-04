@@ -16,7 +16,7 @@ from conftest import make_message
 from poubelmail import __version__
 from poubelmail.cli import cli
 from poubelmail_client import PoubelmailClient
-from poubelmail_client.pytest_plugin import _free_port
+from poubelmail_client.pytest_plugin import _free_port, _free_smtp_port
 
 
 def test_help_documents_every_option():
@@ -110,7 +110,7 @@ def wait_until_up(client: PoubelmailClient, process: subprocess.Popen, timeout: 
 
 
 def test_run_as_a_process_and_stop_with_sigterm(tmp_path):
-    smtp_port, web_port = _free_port(), _free_port()
+    smtp_port, web_port = _free_smtp_port(), _free_port()
     env = dict(os.environ, POUBELMAIL_MAX_SIZE="50k", POUBELMAIL_AUTH="bob:secret eve:pw")
     process = subprocess.Popen(
         [

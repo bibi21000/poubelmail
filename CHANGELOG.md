@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Removed
 
 
+## [0.7.0] - 2026/12/04
+
+### Added
+
+- Add other special users for testing exceptions
+- Add special servers for testing exceptions
+
+
 ## [0.6.0] - 2026/12/03
 
 ### Added

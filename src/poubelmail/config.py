@@ -62,3 +62,13 @@ class ServerConfig:
     #: Optional TLS certificate and key; enables the STARTTLS extension.
     tls_cert: str | None = None
     tls_key: str | None = None
+
+    @property
+    def noconnect_port(self) -> int:
+        """Port whose connections are refused in the greeting (``SMTPConnectError``)."""
+        return self.smtp_port + 1
+
+    @property
+    def heloerror_port(self) -> int:
+        """Port whose ``EHLO`` and ``HELO`` are refused (``SMTPHeloError``)."""
+        return self.smtp_port + 2
