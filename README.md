@@ -1,5 +1,9 @@
 <p align="center"><img src="docs/logo.png" alt="poubelmail logo" width="160"></p>
 
+[![CircleCI](https://dl.circleci.com/status-badge/img/gh/bibi21000/poubelmail/tree/main.svg?style=shield)](https://dl.circleci.com/status-badge/redirect/gh/bibi21000/poubelmail/tree/main)
+[![codecov](https://codecov.io/gh/bibi21000/poubelmail/graph/badge.svg?token=4124GIOJAK)](https://codecov.io/gh/bibi21000/poubelmail)
+![PyPI - Downloads](https://img.shields.io/pypi/dm/poubelmail)
+
 # poubelmail
 
 A tiny, local **Mailinator-like** mail server for testing the emails your applications send.
