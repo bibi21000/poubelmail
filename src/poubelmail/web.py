@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,16 @@ from poubelmail import __version__
 from poubelmail.config import ServerConfig, parse_size
 from poubelmail.logbuffer import LEVELS, LogBuffer
 from poubelmail.mailparse import ParsedMessage, parse_message
+from poubelmail.quality import (
+    DnsPythonResolver,
+    QualityReport,
+    Severity,
+    UnknownProviderError,
+    analyze,
+    ensure_plugins,
+)
+from poubelmail.quality.context import MAIL_TYPES
+from poubelmail.quality.special import is_quality_box
 from poubelmail.storage import Storage, StoredMessage, iso
 
 log = logging.getLogger("poubelmail.web")
@@ -120,6 +132,55 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
     app = Flask(__name__)
     app.json.sort_keys = False  # type: ignore[attr-defined]
     app.json.ensure_ascii = False  # type: ignore[attr-defined]
+
+    resolver_cache: list[DnsPythonResolver] = []
+
+    @dataclass
+    class QualityOptions:
+        mail_type: str
+        providers: list[str] | None
+        resolver: DnsPythonResolver | None
+        min_severity: Severity
+
+    def quality_options() -> QualityOptions:
+        """Read ``type``, ``provider``, ``dns`` and ``min_severity`` from the query string."""
+        mail_type = request.args.get("type", "auto").lower()
+        if mail_type not in MAIL_TYPES:
+            raise ValueError(f"type must be one of: {', '.join(MAIL_TYPES)}")
+        names = [
+            n.strip().lower()
+            for value in request.args.getlist("provider")
+            for n in value.split(",")
+            if n.strip()
+        ]
+        dns_arg = request.args.get("dns")
+        want_dns = (
+            config.quality_dns if dns_arg is None else dns_arg.lower() in ("1", "true", "yes", "on")
+        )
+        resolver = None
+        if want_dns:
+            if not resolver_cache:
+                try:
+                    resolver_cache.append(DnsPythonResolver())
+                except RuntimeError as exc:
+                    raise ValueError(str(exc)) from None
+            resolver = resolver_cache[0]
+        severity = Severity.parse(request.args.get("min_severity", "info"))
+        return QualityOptions(mail_type, names or None, resolver, severity)
+
+    def run_quality(message: StoredMessage, options: QualityOptions) -> QualityReport:
+        try:
+            return analyze(
+                message.raw,
+                mail_from=message.mail_from,
+                rcpt_tos=message.rcpt_tos,
+                received_at=message.received_at,
+                mail_type=options.mail_type,
+                providers=options.providers,
+                dns=options.resolver,
+            )
+        except UnknownProviderError as exc:
+            raise ValueError(str(exc)) from None
 
     def with_boxes(rule: str):
         """Register a route under both ``/api/boxes/<box>`` (unambiguous) and ``/api/<box>``."""
@@ -247,9 +308,19 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             limit=limit,
             newest_first=order == "desc",
         )
-        return jsonify(
-            {"box": box, "count": len(messages), "messages": [summary_dict(m) for m in messages]}
-        )
+        summaries = [summary_dict(m) for m in messages]
+        if is_quality_box(box) or request.args.get("quality") in ("1", "true"):
+            try:
+                options = quality_options()
+                for summary, message in zip(summaries, messages, strict=True):
+                    full = (
+                        storage.get_message(box, message.id) if message.kind == "message" else None
+                    )
+                    if full is not None:
+                        summary["quality"] = run_quality(full, options).summary()
+            except ValueError as exc:
+                return _error(400, str(exc))
+        return jsonify({"box": box, "count": len(messages), "messages": summaries})
 
     list_view.methods = ["GET"]  # type: ignore[attr-defined]
     with_boxes("")(list_view)
@@ -266,7 +337,15 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
     def message_response(message: StoredMessage):
         if request.args.get("format") == "raw":
             return Response(message.raw, mimetype="message/rfc822")
-        return jsonify(detail_dict(message, parse_message(message.raw)))
+        detail = detail_dict(message, parse_message(message.raw))
+        if is_quality_box(message.box) and message.kind == "message":
+            try:
+                options = quality_options()
+                report = run_quality(message, options)
+            except ValueError as exc:
+                return _error(400, str(exc))
+            detail["quality"] = report.to_dict(min_severity=options.min_severity)
+        return jsonify(detail)
 
     def by_id_view(box: str, message_id: int):
         message = storage.get_message(box.lower(), message_id)
@@ -312,6 +391,73 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
 
     by_subject_view.methods = ["GET"]  # type: ignore[attr-defined]
     with_boxes("/<path:subject>")(by_subject_view)
+
+    # ------------------------------------------------------------------ quality
+
+    def quality_view(box: str, message_id: int):
+        """Deliverability report of a message: score, problems, recommendations per provider."""
+        message = storage.get_message(box.lower(), message_id)
+        if message is None:
+            return _error(404, f"message {message_id} not found in box {box.lower()!r}")
+        if message.kind != "message":
+            return _error(400, "a rejected-envelope record has no content to analyse")
+        try:
+            options = quality_options()
+            report = run_quality(message, options)
+        except ValueError as exc:
+            return _error(400, str(exc))
+        return jsonify(report.to_dict(min_severity=options.min_severity))
+
+    quality_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/id/<int:message_id>/quality")(quality_view)
+
+    @app.post("/api/quality/analyze")
+    def quality_analyze():
+        """Analyse a raw RFC 5322 message sent as the request body (no SMTP needed)."""
+        body = request.get_data()
+        if not body.strip():
+            return _error(400, "the request body must be the raw message (message/rfc822)")
+        try:
+            options = quality_options()
+            report = analyze(
+                re.sub(rb"\r?\n", b"\r\n", body),
+                mail_from=request.args.get("mail_from", ""),
+                rcpt_tos=request.args.getlist("rcpt"),
+                mail_type=options.mail_type,
+                providers=options.providers,
+                dns=options.resolver,
+            )
+        except ValueError as exc:
+            return _error(400, str(exc))
+        return jsonify(report.to_dict(min_severity=options.min_severity))
+
+    @app.get("/api/quality/plugins")
+    def quality_plugins():
+        """The checks and the provider profiles currently registered."""
+        registry = ensure_plugins()
+        return jsonify(
+            {
+                "checks": [
+                    {
+                        "id": c.id,
+                        "category": c.category,
+                        "description": c.description,
+                        "builtin": c.builtin,
+                    }
+                    for c in registry.checks.values()
+                ],
+                "providers": [
+                    {
+                        "name": p.name,
+                        "title": p.title or p.name,
+                        "domains": list(p.domains),
+                        "docs_url": p.docs_url,
+                        "guidelines": list(p.guidelines),
+                    }
+                    for p in registry.providers.values()
+                ],
+            }
+        )
 
     # ------------------------------------------------------------------ users
 

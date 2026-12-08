@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from poubelmail_client.quality import QualityReport
+
 DEFAULT_URL = "http://127.0.0.1:9080"
 
 
@@ -86,6 +88,8 @@ class MessageSummary:
     attachment_count: int
     smtp_code: int | None = None
     smtp_reply: str | None = None
+    #: Compact quality summary (scores only), in the lists of a ``quality`` mailbox.
+    quality: Any = None
 
     @property
     def rejected(self) -> bool:
@@ -101,6 +105,8 @@ class Message(MessageSummary):
     html: str = ""
     attachments: list[Attachment] = field(default_factory=list)
     raw: str = ""
+    #: Full deliverability report, for the messages of a ``quality`` mailbox.
+    quality: QualityReport | None = None
 
     def header(self, name: str, default: str | None = None) -> str | None:
         """Return the (last) value of a header, case-insensitively."""
@@ -138,6 +144,7 @@ def _summary_args(data: dict[str, Any]) -> dict[str, Any]:
         else len(data["attachments"]),
         "smtp_code": data.get("smtp_code"),
         "smtp_reply": data.get("smtp_reply"),
+        "quality": data.get("quality"),
     }
 
 
@@ -146,8 +153,11 @@ def _to_summary(data: dict[str, Any]) -> MessageSummary:
 
 
 def _to_message(data: dict[str, Any]) -> Message:
+    args = _summary_args(data)
+    quality = args.pop("quality")
     return Message(
-        **_summary_args(data),
+        **args,
+        quality=QualityReport.from_dict(quality) if quality else None,
         headers=[(h["name"], h["value"]) for h in data["headers"]],
         text=data["text"],
         html=data["html"],
@@ -185,6 +195,8 @@ class PoubelmailClient:
         *,
         params: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None,
+        raw_body: bytes | None = None,
+        content_type: str = "message/rfc822",
     ) -> bytes:
         url = self.base_url + path
         if params:
@@ -193,7 +205,10 @@ class PoubelmailClient:
                 url += "?" + urllib.parse.urlencode(query)
         data = None
         headers = {"Accept": "application/json"}
-        if body is not None:
+        if raw_body is not None:
+            data = raw_body
+            headers["Content-Type"] = content_type
+        elif body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -218,6 +233,78 @@ class PoubelmailClient:
     @staticmethod
     def _box_path(box: str) -> str:
         return "/api/boxes/" + urllib.parse.quote(mailbox_name(box), safe="")
+
+    # ------------------------------------------------------------------ quality
+
+    @staticmethod
+    def _quality_params(
+        provider: str | list[str] | None,
+        mail_type: str | None,
+        dns: bool | None,
+        min_severity: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "provider": ",".join([provider] if isinstance(provider, str) else provider or [])
+            or None,
+            "type": mail_type,
+            "dns": None if dns is None else ("1" if dns else "0"),
+            "min_severity": min_severity,
+        }
+
+    def quality_report(
+        self,
+        box: str,
+        message_id: int,
+        *,
+        provider: str | list[str] | None = None,
+        mail_type: str | None = None,
+        dns: bool | None = None,
+        min_severity: str | None = None,
+    ) -> QualityReport:
+        """Deliverability report of a stored message (of any mailbox).
+
+        :param provider: only score for these providers (``"gmail"``, ``["gmail", "icloud"]``).
+        :param mail_type: ``"transactional"`` or ``"bulk"`` instead of guessing it.
+        :param dns: enable (or disable) the DNS-based checks (SPF, DMARC, DKIM keys...).
+        :param min_severity: hide the findings below ``info``, ``minor``, ``major``, ``critical``.
+        """
+        data = self._json(
+            "GET",
+            f"{self._box_path(box)}/id/{int(message_id)}/quality",
+            params=self._quality_params(provider, mail_type, dns, min_severity),
+        )
+        return QualityReport.from_dict(data)
+
+    def analyze_quality(
+        self,
+        message: bytes | str | Any,
+        *,
+        mail_from: str = "",
+        rcpt_tos: list[str] | None = None,
+        provider: str | list[str] | None = None,
+        mail_type: str | None = None,
+        dns: bool | None = None,
+        min_severity: str | None = None,
+    ) -> QualityReport:
+        """Analyse a message without sending it: ``bytes``, ``str`` or an ``email.message``."""
+        if hasattr(message, "as_bytes"):
+            raw = message.as_bytes()
+        elif isinstance(message, str):
+            raw = message.encode("utf-8")
+        else:
+            raw = bytes(message)
+        params = self._quality_params(provider, mail_type, dns, min_severity)
+        params["mail_from"] = mail_from or None
+        query = urllib.parse.urlencode(
+            [(k, v) for k, v in params.items() if v is not None]
+            + [("rcpt", r) for r in rcpt_tos or []]
+        )
+        data = json.loads(self._request("POST", f"/api/quality/analyze?{query}", raw_body=raw))
+        return QualityReport.from_dict(data)
+
+    def quality_plugins(self) -> dict[str, Any]:
+        """The checks and provider profiles known to the server."""
+        return self._json("GET", "/api/quality/plugins")
 
     # ------------------------------------------------------------------ server
 

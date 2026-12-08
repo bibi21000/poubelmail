@@ -6,6 +6,10 @@ Behaviour of the special mailboxes (matched on the local part, case-insensitive)
 * ``boxfull*``   -> ``552 5.2.2`` mailbox full
 * ``errorXXX*``  -> the SMTP error ``XXX`` (400-599), e.g. ``error451`` -> ``451``
 
+* ``quality``     -> the message is accepted and analysed for deliverability (spam score, list of
+  problems and recommendations per provider); the ``250`` reply carries the score and the report
+  is served by the API (``/api/quality/id/<id>``, ``/api/boxes/<box>/id/<id>/quality``)
+
 Mailboxes that make the *connection or the transaction* fail, to test how a client copes:
 
 * ``disconnect*`` -> the connection is dropped at ``RCPT TO`` without any reply
@@ -49,6 +53,8 @@ from poubelmail.address import (
 )
 from poubelmail.config import ServerConfig
 from poubelmail.mailparse import NULL_SENDER_BOX, box_name
+from poubelmail.quality import analyze
+from poubelmail.quality.special import is_quality_box
 from poubelmail.storage import STAGE_DATA, STAGE_DISCONNECT, STAGE_RCPT, Storage
 
 log = logging.getLogger("poubelmail.smtp")
@@ -227,6 +233,7 @@ class PoubelHandler:
 
         header = self._trace_headers(session, envelope, sender)
         first_id: int | None = None
+        quality_note = ""
         for box, rcpt in boxes.items():
             message_id = self.storage.add_message(
                 box=box,
@@ -236,8 +243,38 @@ class PoubelHandler:
                 raw=header + content,
             )
             first_id = first_id or message_id
+            if not quality_note and is_quality_box(box):
+                quality_note = self._quality_note(
+                    box, message_id, sender, envelope, header + content
+                )
         log.info("stored message from <%s> for %s", sender, ", ".join(boxes) or "-")
-        return f"250 2.0.0 OK: queued as {first_id}"
+        return f"250 2.0.0 OK: queued as {first_id}{quality_note}"
+
+    # ---------------------------------------------------------------- quality
+
+    @staticmethod
+    def _quality_note(box, message_id, sender, envelope, raw) -> str:
+        """Analyse a message sent to a ``quality`` mailbox; the result goes in the reply."""
+        try:
+            report = analyze(raw, mail_from=sender, rcpt_tos=list(envelope.rcpt_tos))
+        except Exception:  # the analysis must never make the delivery fail
+            log.exception("quality analysis of message %s failed", message_id)
+            return ""
+        counts = report.overall.counts
+        log.info(
+            "quality of message %s in %s: %d/100 (%s), %d critical, %d major, %d minor",
+            message_id,
+            box,
+            report.score,
+            report.grade,
+            counts["critical"],
+            counts["major"],
+            counts["minor"],
+        )
+        return (
+            f"; quality {report.score}/100 ({report.grade}): {counts['critical']} critical, "
+            f"{counts['major']} major, {counts['minor']} minor"
+        )
 
     # ---------------------------------------------------------------- helpers
 

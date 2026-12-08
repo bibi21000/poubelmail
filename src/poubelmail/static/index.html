@@ -58,6 +58,20 @@
          border-radius: 6px 6px 0 0; color: var(--muted); }
   .tab.active { border-color: var(--line); background: var(--bg); color: var(--text); }
   .body { padding: 16px; }
+  .grade { display: inline-block; min-width: 1.6em; text-align: center; border-radius: 4px; padding: 0 5px;
+           font-size: 11px; font-weight: 700; margin-right: 4px; color: #fff; }
+  .grade-A, .grade-B { background: #2e7d32; } .grade-C { background: #b7791f; }
+  .grade-D { background: #c05621; } .grade-F { background: var(--danger); }
+  .sev { display: inline-block; min-width: 4.6em; text-align: center; border-radius: 4px; font-size: 11px;
+         padding: 0 5px; margin-right: 6px; color: #fff; }
+  .sev-critical { background: var(--danger); } .sev-major { background: #c05621; }
+  .sev-minor { background: #b7791f; } .sev-info { background: var(--muted); }
+  .q-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .q-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 130px; cursor: pointer; }
+  .q-card.active { border-color: var(--accent); background: var(--accent-soft); }
+  .q-card .score { font-size: 22px; font-weight: 700; }
+  .q-finding { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .q-finding .rec { color: var(--muted); font-size: 12.5px; margin-left: 4px; }
   pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 ui-monospace, monospace; }
   iframe { width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
   table.headers { border-collapse: collapse; width: 100%; }
@@ -150,7 +164,7 @@
 </dialog>
 <script>
 "use strict";
-const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [] };
+const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [], qcard: "generic" };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const api = async (path, opts) => {
@@ -186,7 +200,7 @@ async function loadMessages() {
       <button class="danger" id="clear" title="Delete all messages of this mailbox">Clear</button></div>` +
     (data.messages.map((m) =>
       `<div class="item ${m.id === state.id ? "active" : ""}" data-id="${m.id}">
-         <div class="row"><span class="name">${m.kind === "rejected" ? '<span class="tag-rejected">rejected</span>' : ""}${esc(m.subject) || "(no subject)"}</span></div>
+         <div class="row"><span class="name">${m.kind === "rejected" ? '<span class="tag-rejected">rejected</span>' : ""}${m.quality ? `<span class="grade grade-${m.quality.grade}" title="quality ${m.quality.score}/100 (worst provider: ${m.quality.lowest_score})">${m.quality.grade} ${m.quality.score}</span>` : ""}${esc(m.subject) || "(no subject)"}</span></div>
          <div class="meta">${esc(m.from || m.mail_from || "<>")}</div>
          <div class="meta">${fmtDate(m.received_at)}</div></div>`).join("")
     || '<div class="empty">No message.</div>');
@@ -200,6 +214,29 @@ async function loadMessages() {
   el.querySelectorAll(".item").forEach((n) => (n.onclick = () => selectMessage(Number(n.dataset.id))));
 }
 
+async function qualityHtml(base) {
+  let r;
+  try { r = await api(base + "/quality"); }
+  catch (e) { return `<div class="empty">${esc(e.message)}</div>`; }
+  const cards = { generic: { ...r, title: "Any server" }, ...r.providers };
+  if (!cards[state.qcard]) state.qcard = "generic";
+  const card = cards[state.qcard];
+  const head = Object.entries(cards).map(([name, c]) =>
+    `<div class="q-card ${name === state.qcard ? "active" : ""}" data-card="${esc(name)}">
+       <div class="meta">${esc(c.title || name)}${r.recipient_providers.includes(name) ? " (recipient)" : ""}</div>
+       <div class="score"><span class="grade grade-${c.grade}">${c.grade}</span>${c.score}/100</div></div>`).join("");
+  const findings = card.findings.map((f) =>
+    `<div class="q-finding"><span class="sev sev-${f.severity}">${f.severity}</span><b>${esc(f.title)}</b>
+       <span class="meta"> ${esc(f.code)}${f.location ? " · " + esc(f.location) : ""}</span>
+       ${f.detail ? `<div class="meta" style="white-space:normal">${esc(f.detail)}</div>` : ""}
+       ${f.recommendation ? `<div class="rec">→ ${esc(f.recommendation)}</div>` : ""}</div>`).join("")
+    || '<div class="empty">Nothing to report.</div>';
+  const notes = (card.guidelines || []).length
+    ? `<h3>Guidelines${card.docs_url ? ` (<a href="${esc(card.docs_url)}" target="_blank" rel="noopener">source</a>)` : ""}</h3><ul>${card.guidelines.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : "";
+  return `<div class="meta" style="white-space:normal">${esc(card.verdict)} · treated as ${esc(r.mail_type)} mail · DNS checks ${r.dns ? "on" : "off"}</div>
+    <div class="q-cards" style="margin-top:8px">${head}</div>${findings}${notes}`;
+}
+
 async function loadDetail() {
   const el = $("detail");
   if (!state.id) { el.innerHTML = '<div class="empty">Select a message.</div>'; return; }
@@ -208,12 +245,14 @@ async function loadDetail() {
   catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   const base = boxUrl(state.box) + "/id/" + m.id;
   const tabs = ["text", "html", "headers", "attachments", "raw"];
+  if (m.kind === "message") tabs.splice(4, 0, "quality");
   if (!tabs.includes(state.tab)) state.tab = "text";
   let body = "";
   if (state.tab === "text") body = `<pre>${esc(m.text) || "(no text part)"}</pre>`;
   else if (state.tab === "html") body = m.html ? '<iframe sandbox id="frame"></iframe>' : '<div class="empty">No HTML part.</div>';
   else if (state.tab === "headers") body = '<table class="headers">' + m.headers.map((h) => `<tr><td>${esc(h.name)}</td><td>${esc(h.value)}</td></tr>`).join("") + "</table>";
   else if (state.tab === "attachments") body = m.attachments.length ? '<ul class="attachments">' + m.attachments.map((a) => `<li><a href="${base}/attachment/${a.index}">${esc(a.filename)}</a> <span class="meta">${esc(a.content_type)} · ${a.size} bytes</span></li>`).join("") + "</ul>" : '<div class="empty">No attachment.</div>';
+  else if (state.tab === "quality") body = await qualityHtml(base);
   else body = `<pre>${esc(m.raw)}</pre>`;
   el.innerHTML = `<div class="head"><h2>${esc(m.subject) || "(no subject)"}</h2>
       <div class="meta">From: ${esc(m.from || m.mail_from)} · To: ${esc(m.to || m.rcpt_to)}</div>
@@ -225,6 +264,7 @@ async function loadDetail() {
     <div class="body">${body}</div>`;
   if (state.tab === "html" && m.html) $("frame").srcdoc = m.html;
   el.querySelectorAll(".tab").forEach((n) => (n.onclick = () => { state.tab = n.dataset.tab; loadDetail(); }));
+  el.querySelectorAll(".q-card").forEach((n) => (n.onclick = () => { state.qcard = n.dataset.card; loadDetail(); }));
   $("del").onclick = async () => { await api(base, { method: "DELETE" }); state.id = null; refresh(true); };
 }
 

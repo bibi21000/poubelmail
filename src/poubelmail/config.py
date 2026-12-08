@@ -62,6 +62,10 @@ class ServerConfig:
     #: Optional TLS certificate and key; enables the STARTTLS extension.
     tls_cert: str | None = None
     tls_key: str | None = None
+    #: Modules imported at startup that register quality checks and provider profiles.
+    quality_plugins: tuple[str, ...] = ()
+    #: Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR) by default.
+    quality_dns: bool = False
 
     @property
     def noconnect_port(self) -> int:

@@ -1,0 +1,193 @@
+# Quality analysis: will my email end up in the spam folder?
+
+Send a message to the special mailbox **`quality`** (any domain: `quality@example.com`).
+poubelmail stores it as usual, then analyses it with a large set of checks and gives:
+
+* a **score out of 100** and a grade (A-F) for "any mail server";
+* the same for each **provider** (Gmail, iCloud, Outlook.com, Yahoo...), weighted by what that
+  provider asks of senders;
+* the list of **problems** (severity, explanation, location) and **recommendations**.
+
+The SMTP reply already carries the result, which you will see in your sender's logs:
+
+```
+250 2.0.0 OK: queued as 12; quality 79/100 (C): 0 critical, 1 major, 2 minor
+```
+
+Mailboxes named `quality`, `quality1`, `quality-gmail`, `quality.news`... are analysed (but not
+`qualityteam`). Any message of any mailbox can also be analysed on demand (see the API).
+
+## Scoring
+
+The score is deliberately severe. It starts at 100, then every finding removes points
+(minor: 4, major: 12, critical: 30). The worst severity also caps the score:
+
+| worst finding | maximum score |
+|---------------|---------------|
+| critical      | 40            |
+| 3+ majors     | 64            |
+| 1-2 majors    | 79            |
+
+Grades: A >= 95, B >= 85, C >= 70, D >= 50, F below. Informational findings never cost points.
+
+Severities: **critical** (will probably be rejected or junked), **major** (strong spam signal or a
+provider requirement), **minor** (weak signal), **info** (good to know).
+
+## What is checked
+
+| Category       | Examples |
+|----------------|----------|
+| headers        | missing From/Date/Message-ID/Subject/To/MIME-Version, duplicated headers, invalid From or Reply-To, display name spoofing, reserved or free-mail From domain, no-reply sender, Date format/time zone/skew, Message-ID format and domain, subject (caps, punctuation, spam words, fake "Re:", length, emoji), unencoded 8-bit headers, bare LF, over-long lines, HELO name and private IP (from the `Received` header), null envelope sender |
+| authentication | DKIM signature structure, algorithm, covered headers, `l=`, expiry, **body hash verified offline** (relaxed and simple), DMARC alignment of DKIM/SPF; with DNS: SPF record (missing, multiple, `+all`, lookups), DMARC policy, DKIM key published/size/test mode, MX of the sender domains, reverse DNS of the sending IP |
+| structure      | no body, HTML only (no text part), text/HTML mismatch, part order, MIME defects, charsets, 7bit/8bit, base64 ASCII text, 998-character lines, nesting depth |
+| content        | malformed HTML, missing DOCTYPE/title, scripts/iframes/forms/`javascript:`/meta refresh/event handlers/external CSS/`<base>`, hidden text, image-only messages, images without alt, `data:` and relative image URLs, missing `cid:` parts, tracking pixels, link shorteners, IP and non-public hosts, `user@host` links, deceptive link text, punycode, spam wording, capitals, exclamation marks |
+| attachments    | executables (by extension and by `MZ` signature), double extensions, macro documents, HTML/SVG, archives, wrong content type, empty files, attachment-only messages |
+| size           | message size, HTML over 100 KB (Gmail clipping), per-provider limits |
+| unsubscribe    | for bulk mail: `List-Unsubscribe`, RFC 8058 one-click (`List-Unsubscribe-Post`), https URL, DKIM coverage of those headers, visible unsubscribe link |
+
+poubelmail works **offline** by default: the DNS checks are skipped (and a single `info`
+finding says so). Enable them with `--quality-dns` (or `?dns=1`) after
+`pip install 'poubelmail[quality-dns]'`.
+
+### Transactional or bulk?
+
+Bulk and marketing mail must offer a one-click unsubscribe, transactional mail need not. The type
+is guessed (a `List-Id`, `List-Unsubscribe` or bulk `Precedence` header, or an unsubscribe link in
+the body means bulk) and can be forced with `?type=bulk` or `?type=transactional`.
+The report says how the message was treated.
+
+## API
+
+| Request | Result |
+|---------|--------|
+| `GET /api/quality/id/<id>` | the message, with the full report under `quality` (any message of a `quality` mailbox) |
+| `GET /api/quality` | the listing of the quality mailbox, each message with a `quality` summary (`score`, `grade`, `counts`, score per provider, `lowest_score`) |
+| `GET /api/boxes/<box>/id/<id>/quality` | the report of any stored message |
+| `POST /api/quality/analyze` | analyse the raw message sent as the body, without SMTP. Query: `mail_from`, `rcpt` (repeatable) |
+| `GET /api/quality/plugins` | the registered checks and provider profiles |
+
+Query parameters of the report endpoints:
+
+* `provider=gmail,icloud` (or repeated): only these providers;
+* `type=auto|transactional|bulk`;
+* `dns=1|0`: SPF/DMARC/DKIM key/MX/PTR checks (default: `--quality-dns`);
+* `min_severity=info|minor|major|critical`: hide the findings below (the score is unchanged);
+* `?quality=1` on a listing adds the summaries to any mailbox.
+
+```json
+{
+  "score": 79, "grade": "C", "verdict": "fair: there is a real risk of landing in the spam folder",
+  "mail_type": "transactional", "dns": false, "lowest_score": 79,
+  "counts": {"info": 4, "minor": 2, "major": 1, "critical": 0},
+  "findings": [
+    {"code": "auth.dkim.missing", "severity": "major", "category": "authentication",
+     "title": "The message is not signed with DKIM", "detail": "...", "recommendation": "...",
+     "location": "", "provider": null}
+  ],
+  "recommendations": [{"code": "auth.dkim.missing", "severity": "major", "text": "..."}],
+  "recipient_providers": ["gmail"],
+  "providers": {
+    "gmail": {"title": "Gmail / Google Workspace", "score": 79, "grade": "C", "verdict": "...",
+              "counts": {}, "findings": [], "recommendations": [], "guidelines": ["..."],
+              "docs_url": "https://support.google.com/a/answer/81126"}
+  },
+  "checks_run": 31, "checks_failed": {}
+}
+```
+
+`recipient_providers` lists the providers whose domains match a recipient of the message.
+
+### Python client
+
+```python
+from poubelmail_client import PoubelmailClient
+
+client = PoubelmailClient()
+(message,) = client.wait_for_messages("quality", timeout=5)
+report = message.quality                       # QualityReport
+report.assert_score(85)                        # AssertionError listing the problems
+report.assert_score(85, provider="gmail")
+print(report.providers["icloud"].recommendations)
+
+client.quality_report("alice", 3, provider="yahoo", mail_type="bulk")
+client.analyze_quality(email_message, mail_from="bounce@my-domain.com")   # without sending
+```
+
+## Plugins: add a provider or a check
+
+Providers and checks are plugins. Load them from a module with `--quality-plugin my_module`
+(repeatable; env `POUBELMAIL_QUALITY_PLUGINS`, space separated), or declare them as entry points
+in the groups `poubelmail.quality.providers` and `poubelmail.quality.checks` of an installed
+package.
+
+### A provider
+
+A provider does not decide *what* is checked; it decides **how much a finding matters** to that
+service, what to advise, and may add checks of its own.
+
+```python
+from poubelmail.quality import Provider, Severity, register_provider
+
+
+@register_provider
+class Orange(Provider):
+    name = "orange"                          # ?provider=orange
+    title = "Orange / Wanadoo"
+    domains = ("orange.fr", "wanadoo.fr")    # to tell which cards match the recipients
+    docs_url = "https://..."
+    guidelines = ("Publish reverse DNS for your sending IPs.",)
+    max_message_size = 20 * 1024 * 1024      # optional
+    # finding code (or fnmatch pattern) -> severity, for every message
+    severity_overrides = {"dns.ptr.*": Severity.MAJOR}
+    # same, for bulk mail only
+    bulk_severity_overrides = {"unsubscribe.missing_header": Severity.CRITICAL}
+    recommendation_overrides = {"dns.ptr.missing": "Ask your host for a PTR record."}
+    ignored = ("headers.from.no_reply",)     # findings that do not matter there
+
+    def checks(self, ctx):                   # optional: findings only this provider has
+        yield from super().checks(ctx)       # keeps the max_message_size check
+        if ctx.is_bulk and not ctx.header("Feedback-ID"):
+            yield self.finding("feedback_id", Severity.MINOR, "Feedback-ID is missing")
+```
+
+The finding codes are listed in the `code` field of the reports (and in the sources of
+`poubelmail/quality/checks`).
+
+### A check
+
+```python
+from poubelmail.quality import Finding, Severity, check
+
+
+@check("custom.footer", category="content", description="The footer names the company")
+def footer(ctx):                             # ctx: poubelmail.quality.MailContext
+    if "ACME" not in ctx.visible_text:
+        yield Finding(
+            "custom.footer.missing", Severity.MINOR, "The footer does not name the company",
+            recommendation="Add the legal name of the company to the footer.",
+        )
+```
+
+`MailContext` offers the raw message, the headers (`ctx.header(name)`, `ctx.header_lines(name)`),
+the addresses, the text and HTML bodies, the parsed HTML (`ctx.html_doc`), the envelope
+(`ctx.mail_from`, `ctx.rcpt_tos`), `ctx.is_bulk` and `ctx.dns` (a resolver or `None`).
+A check that raises is reported in `checks_failed`; it never breaks the analysis.
+
+### From Python
+
+```python
+from poubelmail.quality import analyze
+
+report = analyze(raw_bytes, mail_from="bounce@x.org", rcpt_tos=["a@gmail.com"], mail_type="bulk")
+print(report.score, [f.code for f in report.findings], report.providers["gmail"].score)
+```
+
+## Sources of the provider profiles
+
+* Gmail: <https://support.google.com/a/answer/81126>
+* Apple iCloud Mail: <https://support.apple.com/102322>
+* Outlook.com: <https://support.microsoft.com/en-us/outlook/fix-ndr-error-550-5-7-515-in-outlook-com>
+* Yahoo / AOL: <https://senders.yahooinc.com/best-practices>
+
+Providers change their rules: the profiles are plain class attributes, easy to adjust. The
+profile weights are a judgement based on those documents, not a guarantee of delivery.

@@ -22,6 +22,7 @@ from poubelmail.config import (
     parse_size,
 )
 from poubelmail.logbuffer import LogBuffer
+from poubelmail.quality import DnsPythonResolver, default_registry, ensure_plugins
 from poubelmail.smtp import SmtpServer
 from poubelmail.storage import Storage
 from poubelmail.web import WebServer
@@ -83,6 +84,11 @@ class Server:
 
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
+        # Fail early (before any port is opened) when a quality plugin or dnspython is missing.
+        ensure_plugins()
+        default_registry.load_modules(config.quality_plugins)
+        if config.quality_dns:
+            DnsPythonResolver()
         self.logs = LogBuffer(config.log_buffer, config.retention_days)
         self.storage = Storage(
             config.db_path,
@@ -236,6 +242,23 @@ class Server:
     envvar="POUBELMAIL_LOG_BUFFER",
     help="Number of log entries kept in memory for the web UI (the logs page).",
 )
+@click.option(
+    "--quality-plugin",
+    "quality_plugins",
+    multiple=True,
+    envvar="POUBELMAIL_QUALITY_PLUGINS",
+    show_envvar=True,
+    help="Python module registering quality checks or provider profiles "
+    "(repeatable; in the env var, space separated).",
+)
+@click.option(
+    "--quality-dns/--no-quality-dns",
+    default=False,
+    show_default=True,
+    envvar="POUBELMAIL_QUALITY_DNS",
+    help="Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR) by default; "
+    "needs 'pip install poubelmail[quality-dns]'.",
+)
 @click.version_option(__version__, prog_name="poubelmail")
 def cli(
     host,
@@ -252,6 +275,8 @@ def cli(
     tls_key,
     log_level,
     log_buffer,
+    quality_plugins,
+    quality_dns,
 ) -> None:
     """Run poubelmail: a local disposable mailbox server for testing email sending.
 
@@ -264,6 +289,9 @@ def cli(
     Other special mailboxes make the connection fail:
       disconnect* the connection is dropped without a reply (SMTPServerDisconnected)
       dataerror*  the message is refused after DATA, 554 or dataerrorXXX (SMTPDataError)
+    The quality mailbox analyses the message for deliverability (spam score out of 100,
+    problems and recommendations per provider: gmail, icloud, outlook, yahoo...): see
+    /api/boxes/quality/id/<id>/quality.
     Two more ports simulate the failures that come before any recipient:
       SMTP port + 1   refuses the connection with 421 (SMTPConnectError)
       SMTP port + 2   refuses EHLO and HELO with 550 (SMTPHeloError)
@@ -287,6 +315,8 @@ def cli(
         log_buffer=log_buffer,
         tls_cert=tls_cert,
         tls_key=tls_key,
+        quality_plugins=tuple(p for item in quality_plugins for p in item.split()),
+        quality_dns=quality_dns,
     )
     if auth_required and not auth_users:
         click.echo(
@@ -300,7 +330,7 @@ def cli(
     try:
         server = Server(config)
         server.start()
-    except OSError as exc:
+    except (OSError, ImportError, RuntimeError) as exc:
         raise click.ClickException(f"cannot start the server: {exc}") from exc
     failures = ", ".join(f"{name} {port}" for name, port in server.smtp.failure_ports.items())
     click.echo(

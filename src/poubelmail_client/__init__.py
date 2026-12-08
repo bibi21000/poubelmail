@@ -22,6 +22,12 @@ from poubelmail_client.client import (
     PoubelmailError,
     WaitTimeoutError,
 )
+from poubelmail_client.quality import (
+    QualityCard,
+    QualityFinding,
+    QualityRecommendation,
+    QualityReport,
+)
 
 __version__ = "0.1.0"
 
@@ -35,5 +41,9 @@ __all__ = [
     "NotFoundError",
     "PoubelmailClient",
     "PoubelmailError",
+    "QualityCard",
+    "QualityFinding",
+    "QualityRecommendation",
+    "QualityReport",
     "WaitTimeoutError",
 ]
