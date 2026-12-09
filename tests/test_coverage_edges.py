@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import runpy
+import importlib.util
 import sys
 
 import pytest
@@ -30,10 +30,22 @@ def hop(ip: str) -> bytes:
 # ---------------------------------------------------------------------------- entry points
 
 
+def run_as_main(module: str) -> None:
+    """Run a module as ``__main__`` from its file (``runpy.run_module`` breaks on Python 3.10
+    when pytest's assertion-rewriting import hook has loaded the module; this way the lines
+    also count for the coverage)."""
+    spec = importlib.util.find_spec(module)
+    assert spec is not None
+    assert spec.origin is not None
+    with open(spec.origin, encoding="utf-8") as source:
+        code = compile(source.read(), spec.origin, "exec")
+    exec(code, {"__name__": "__main__", "__file__": spec.origin})
+
+
 def test_python_dash_m_poubelmail(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["poubelmail", "--help"])
     with pytest.raises(SystemExit) as exit_info:
-        runpy.run_module("poubelmail", run_name="__main__")
+        run_as_main("poubelmail.__main__")
     assert exit_info.value.code == 0
     assert "--spell-languages" in capsys.readouterr().out
 
@@ -42,7 +54,7 @@ def test_python_dash_m_spelling_module(monkeypatch, capsys):
     pytest.importorskip("spellchecker")
     monkeypatch.setattr(sys, "argv", ["spelling"])
     with pytest.raises(SystemExit) as exit_info:
-        runpy.run_module("poubelmail.quality.spelling", run_name="__main__")
+        run_as_main("poubelmail.quality.spelling")
     assert exit_info.value.code == 2
     assert "usage" in capsys.readouterr().out
 
