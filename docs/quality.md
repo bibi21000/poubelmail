@@ -52,7 +52,7 @@ provider requirement), **minor** (weak signal), **info** (good to know).
 | attachments    | executables (by extension and by `MZ` signature), double extensions, macro documents, HTML/SVG, archives, wrong content type, empty files, attachment-only messages |
 | size           | message size, HTML over 100 KB (Gmail clipping), per-provider limits |
 | authenticity   | *(experimental section)* fake-mail detection: brand impersonation, look-alike domains, phishing links and wording, forged sender addresses, phishing-kit attachments |
-| unsubscribe    | for bulk mail: `List-Unsubscribe`, RFC 8058 one-click (`List-Unsubscribe-Post`), https URL, DKIM coverage of those headers, visible unsubscribe link |
+| unsubscribe    | for bulk mail: `List-Unsubscribe`, RFC 8058 one-click (`List-Unsubscribe-Post`), https URL, DKIM coverage of those headers; `unsubscribe.link`: a real unsubscribe link in the body |
 
 poubelmail works **offline** by default: the DNS checks are skipped (and a single `info`
 finding says so). Enable them with `--quality-dns` (or `?dns=1`) after
@@ -96,6 +96,23 @@ verdict lists the signs. Heuristics are not proof: expect false positives.
 The brands and their real domains are the `BRANDS` table of
 `poubelmail/quality/checks/experimental.py`; a plugin can extend it, or add its own
 `experimental` checks.
+
+### Unsubscribe link in the body
+
+For bulk and marketing mail, `unsubscribe.link` checks that the body contains an actual unsubscribe
+link (the `List-Unsubscribe` header is checked by `unsubscribe.bulk`). A link counts when its text
+or its address says so (`unsubscribe`, `opt-out`, `manage preferences`, `désabonner`,
+`abbestellen`...), in the HTML part or in the plain-text part (on the line of, or under, a line that
+mentions it); `mailto:` links are accepted. Transactional mail is not checked.
+
+| code | meaning |
+|---|---|
+| `unsubscribe.link.missing` | no unsubscribe link at all (major) |
+| `unsubscribe.link.not_a_link` | the body talks about unsubscribing, but there is nothing to click (major) |
+| `unsubscribe.link.placeholder` | an unreplaced template variable (`{{unsubscribe_url}}`, `*\|UNSUB\|*`, `%unsub%`...) or an empty link (`#`, `javascript:void(0)`) (major) |
+| `unsubscribe.link.missing_in_text` / `missing_in_html` | only one of the two parts has the link (minor) |
+| `unsubscribe.link.insecure` | the link is `http://` (minor) |
+| `unsubscribe.link.host_mismatch` | the body and the `List-Unsubscribe` header use different domains (minor) |
 
 ### Spelling and language
 

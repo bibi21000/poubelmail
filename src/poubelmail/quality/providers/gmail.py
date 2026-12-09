@@ -48,7 +48,7 @@ class Gmail(Provider):
         "unsubscribe.missing_one_click": Severity.CRITICAL,
         "unsubscribe.one_click_invalid": Severity.CRITICAL,
         "unsubscribe.one_click_unsigned": Severity.CRITICAL,
-        "unsubscribe.missing_link": Severity.MAJOR,
+        "unsubscribe.link.missing": Severity.MAJOR,
     }
     recommendation_overrides = {
         "size.html_large": "Keep the HTML under 100 KB: Gmail clips larger messages behind a "

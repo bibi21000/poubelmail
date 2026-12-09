@@ -43,7 +43,7 @@ class Yahoo(Provider):
         "dns.spf.missing": Severity.CRITICAL,
         "dns.dmarc.missing": Severity.CRITICAL,
         "unsubscribe.missing_header": Severity.CRITICAL,
-        "unsubscribe.missing_link": Severity.MAJOR,
+        "unsubscribe.link.missing": Severity.MAJOR,
         "dns.dmarc.no_reports": Severity.MINOR,
     }
     recommendation_overrides = {

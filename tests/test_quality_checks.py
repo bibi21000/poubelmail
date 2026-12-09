@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from poubelmail.quality import analyze
+from poubelmail.quality import QualitySettings, analyze
 from quality_helpers import (
     BODY,
     DOMAIN,
@@ -630,7 +630,7 @@ def test_bulk_mail_is_detected_and_needs_unsubscribe_headers():
     forced = run(clean_raw(), mail_type="bulk")
     assert forced.mail_type == "bulk"
     assert report.mail_type_requested == "auto"
-    assert severity_of(forced, "unsubscribe.missing_link") == "minor"
+    assert severity_of(forced, "unsubscribe.link.missing") == "major"
     assert run(raw, mail_type="transactional").mail_type == "transactional"
 
 
@@ -708,3 +708,115 @@ def test_the_received_time_is_the_reference_for_dates():
     late = analyze(raw, mail_from=f"b@{DOMAIN}", received_at=NOW + 5 * 86400)
     assert "headers.date.old" in codes(late)
     assert time.time() > NOW
+
+
+# ---------------------------------------------------------------------------- unsubscribe link
+
+UNSUB_URL = f"https://{DOMAIN}/unsubscribe/abc123"
+
+
+def unsub_codes(html=None, body=BODY, headers=None, mail_type="bulk"):
+    msg = make(html=html, body=body, headers=headers or {})
+    return {
+        c
+        for c in codes(run(to_bytes(msg), mail_type=mail_type))
+        if c.startswith("unsubscribe.link")
+    }
+
+
+class TestUnsubscribeLink:
+    def test_transactional_mail_needs_no_link(self):
+        assert not unsub_codes(mail_type="transactional")
+
+    def test_html_link(self):
+        link = f'<a href="{UNSUB_URL}">Unsubscribe</a>'
+        html = f"<html><body><p>Hi there friends</p>{link}</body></html>"
+        text = f"Hi there friends\nUnsubscribe: {UNSUB_URL}\n"
+        assert not unsub_codes(html=html, body=text)
+
+    def test_missing_link(self):
+        found = unsub_codes()
+        assert found == {"unsubscribe.link.missing"}
+
+    def test_the_word_without_a_link(self):
+        found = unsub_codes(body=BODY + "\nIf you wish to unsubscribe, reply to this mail.\n")
+        assert found == {"unsubscribe.link.not_a_link"}
+
+    def test_link_on_the_line_below_the_word(self):
+        body = f"{BODY}\nTo unsubscribe from this list, click here:\n{UNSUB_URL}\n"
+        assert not unsub_codes(body=body)
+
+    def test_a_url_that_is_not_an_unsubscribe_link(self):
+        body = f"{BODY}\nSee our site https://{DOMAIN}/shop and unsubscribe by replying.\n"
+        # the URL is on the same line as the word: it counts, so the line must be separate
+        assert unsub_codes(body=body) == set()
+        body = f"{BODY}\nSee our site https://{DOMAIN}/shop\n\n\nTo unsubscribe: reply STOP.\n"
+        assert unsub_codes(body=body) == {"unsubscribe.link.not_a_link"}
+
+    def test_link_recognised_by_its_address_only(self):
+        html = f'<html><body><p>Hello friends</p><a href="https://{DOMAIN}/optout/9">here</a>'
+        html += "</body></html>"
+        assert "unsubscribe.link.missing" not in unsub_codes(
+            html=html, body=f"Hello friends\nhttps://{DOMAIN}/optout/9\n"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "{{unsubscribe_url}}",
+            "%unsubscribe_link%",
+            "*|UNSUB|*",
+            "${unsubscribe_url}",
+            "[unsubscribe_url]",
+            "<%= unsubscribe_url %>",
+            "{% unsubscribe %}",
+        ],
+    )
+    def test_unreplaced_template_variables(self, text):
+        body = f"{BODY}\nTo stop receiving these mails: {text}\n"
+        assert "unsubscribe.link.placeholder" in unsub_codes(body=body)
+
+    def test_empty_unsubscribe_link(self):
+        for href in ("#", "", "javascript:void(0)"):
+            html = f'<html><body><p>Hello</p><a href="{href}">Unsubscribe</a></body></html>'
+            assert "unsubscribe.link.placeholder" in unsub_codes(html=html, body="Hello\n")
+
+    def test_link_missing_in_one_part(self):
+        html = (
+            f'<html><body><p>Hello friends</p><a href="{UNSUB_URL}">Unsubscribe</a></body></html>'
+        )
+        assert "unsubscribe.link.missing_in_text" in unsub_codes(html=html, body="Hello friends\n")
+        html = "<html><body><p>Hello friends, nothing to see</p></body></html>"
+        found = unsub_codes(html=html, body=f"Hello friends\nUnsubscribe: {UNSUB_URL}\n")
+        assert "unsubscribe.link.missing_in_html" in found
+
+    def test_insecure_link(self):
+        body = f"{BODY}\nUnsubscribe: http://{DOMAIN}/u/1\n"
+        assert "unsubscribe.link.insecure" in unsub_codes(body=body)
+        both = f"{BODY}\nUnsubscribe: http://{DOMAIN}/u/1 or https://{DOMAIN}/u/1\n"
+        assert "unsubscribe.link.insecure" not in unsub_codes(body=both)
+
+    def test_mailto_is_accepted(self):
+        body = f"{BODY}\nUnsubscribe: mailto:stop@{DOMAIN}?subject=stop\n"
+        assert not unsub_codes(body=body)
+
+    def test_header_and_body_on_different_domains(self):
+        body = f"{BODY}\nUnsubscribe: {UNSUB_URL}\n"
+        header = {"List-Unsubscribe": "<https://other-service.net/u/1>"}
+        assert "unsubscribe.link.host_mismatch" in unsub_codes(body=body, headers=header)
+        header = {"List-Unsubscribe": f"<https://news.{DOMAIN}/u/1>"}
+        assert "unsubscribe.link.host_mismatch" not in unsub_codes(body=body, headers=header)
+
+    def test_french_and_german_wording(self):
+        assert not unsub_codes(body=f"{BODY}\nSe désabonner : {UNSUB_URL}\n")
+        assert not unsub_codes(body=f"{BODY}\nAbbestellen: https://{DOMAIN}/abbestellen/1\n")
+
+    def test_the_providers_keep_it_major(self):
+        report = run(to_bytes(make()), mail_type="bulk")
+        for name in ("gmail", "yahoo", "icloud"):
+            assert severity_of(report, "unsubscribe.link.missing", name) == "major"
+
+    def test_it_can_be_disabled(self):
+        settings = QualitySettings(disabled_checks=["unsubscribe.link"])
+        report = run(to_bytes(make()), mail_type="bulk", settings=settings)
+        assert "unsubscribe.link.missing" not in codes(report)

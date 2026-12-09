@@ -36,7 +36,7 @@ class ICloud(Provider):
         "dns.dmarc.missing": Severity.CRITICAL,
         "dns.ptr.missing": Severity.CRITICAL,
         "dns.ptr.mismatch": Severity.CRITICAL,
-        "unsubscribe.missing_link": Severity.MAJOR,
+        "unsubscribe.link.missing": Severity.MAJOR,
         # Apple asks for an unsubscribe *link*; the headers are not part of its guidelines.
         "unsubscribe.missing_header": Severity.MINOR,
         "unsubscribe.missing_one_click": Severity.MINOR,
@@ -45,6 +45,6 @@ class ICloud(Provider):
     recommendation_overrides = {
         "dns.ptr.missing": "iCloud requires reverse DNS for your sending IPs: ask your hosting "
         "provider to publish a PTR record that matches your domain.",
-        "unsubscribe.missing_link": "iCloud requires an unsubscribe link the recipient can use "
+        "unsubscribe.link.missing": "iCloud requires an unsubscribe link the recipient can use "
         "immediately: add a visible link in the footer.",
     }
