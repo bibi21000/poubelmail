@@ -145,7 +145,7 @@ def encodings(ctx: MailContext) -> Iterator[F]:
                 location=kind,
             )  # fmt: skip
         data = part.get_payload(decode=True)
-        if not isinstance(data, bytes):
+        if not isinstance(data, bytes):  # pragma: no cover - text parts always decode to bytes
             continue
         non_ascii = any(b > 127 for b in data)
         if charset is None:

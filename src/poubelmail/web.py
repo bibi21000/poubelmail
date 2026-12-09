@@ -24,6 +24,7 @@ from poubelmail.quality import (
     UnknownProviderError,
     analyze,
     ensure_plugins,
+    spelling,
 )
 from poubelmail.quality.context import MAIL_TYPES
 from poubelmail.quality.registry import SECTION_DESCRIPTIONS
@@ -463,6 +464,11 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                     }
                     for c in registry.checks.values()
                 ],
+                "spelling": {
+                    "available": spelling.available(),
+                    "languages": list(spelling.languages()),
+                    "installed": spelling.installed_languages(),
+                },
                 "sections": [
                     {"name": name, "description": text} for name, text in SECTION_DESCRIPTIONS
                 ],

@@ -66,6 +66,8 @@ class ServerConfig:
     quality_plugins: tuple[str, ...] = ()
     #: Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR) by default.
     quality_dns: bool = False
+    #: Languages of the spell check of the quality analysis (empty: the environment, then fr,en,de).
+    spell_languages: tuple[str, ...] = ()
 
     @property
     def noconnect_port(self) -> int:

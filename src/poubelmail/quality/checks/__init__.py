@@ -9,5 +9,6 @@ from poubelmail.quality.checks import (  # noqa: F401
     headers,
     html,
     mime,
+    spelling,
     unsubscribe,
 )

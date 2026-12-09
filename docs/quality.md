@@ -21,9 +21,9 @@ Which checks run depends on the mailbox (see [Sections](#sections-of-checks)):
 
 | mailbox | sections run |
 |---|---|
-| `quality` (and `quality1`, `quality-gmail`...) | `email` |
-| `quality-strict` | `email` + `external` |
-| `quality-exp` | `email` + `external` + `experimental` |
+| `quality`, `quality-*` (`quality1`, `quality-gmail`...) | `email` |
+| `quality-strict`, `quality-strict-*` | `email` + `external` |
+| `quality-exp`, `quality-exp-*` | `email` + `external` + `experimental` |
 
 ## Scoring
 
@@ -48,7 +48,7 @@ provider requirement), **minor** (weak signal), **info** (good to know).
 | headers        | missing From/Date/Message-ID/Subject/To/MIME-Version, duplicated headers, invalid From or Reply-To, display name spoofing, reserved or free-mail From domain, no-reply sender, Date format/time zone/skew, Message-ID format and domain, subject (caps, punctuation, spam words, fake "Re:", length, emoji), unencoded 8-bit headers, bare LF, over-long lines, HELO name and private IP (from the `Received` header), null envelope sender |
 | authentication | DKIM signature structure, algorithm, covered headers, `l=`, expiry, **body hash verified offline** (relaxed and simple), DMARC alignment of DKIM/SPF; with DNS: SPF record (missing, multiple, `+all`, lookups), DMARC policy, DKIM key published/size/test mode, MX of the sender domains, reverse DNS of the sending IP |
 | structure      | no body, HTML only (no text part), text/HTML mismatch, part order, MIME defects, charsets, 7bit/8bit, base64 ASCII text, 998-character lines, nesting depth |
-| content        | malformed HTML, missing DOCTYPE/title, scripts/iframes/forms/`javascript:`/meta refresh/event handlers/external CSS/`<base>`, hidden text, image-only messages, images without alt, `data:` and relative image URLs, missing `cid:` parts, tracking pixels, link shorteners, IP and non-public hosts, `user@host` links, deceptive link text, punycode, spam wording, capitals, exclamation marks |
+| content        | spelling and language (see below), malformed HTML, missing DOCTYPE/title, scripts/iframes/forms/`javascript:`/meta refresh/event handlers/external CSS/`<base>`, hidden text, image-only messages, images without alt, `data:` and relative image URLs, missing `cid:` parts, tracking pixels, link shorteners, IP and non-public hosts, `user@host` links, deceptive link text, punycode, spam wording, capitals, exclamation marks |
 | attachments    | executables (by extension and by `MZ` signature), double extensions, macro documents, HTML/SVG, archives, wrong content type, empty files, attachment-only messages |
 | size           | message size, HTML over 100 KB (Gmail clipping), per-provider limits |
 | authenticity   | *(experimental section)* fake-mail detection: brand impersonation, look-alike domains, phishing links and wording, forged sender addresses, phishing-kit attachments |
@@ -96,6 +96,45 @@ verdict lists the signs. Heuristics are not proof: expect false positives.
 The brands and their real domains are the `BRANDS` table of
 `poubelmail/quality/checks/experimental.py`; a plugin can extend it, or add its own
 `experimental` checks.
+
+### Spelling and language
+
+`content.spelling` spell-checks the subject and the text, `content.language` compares the
+language of the message with the one it declares. The **language is detected from the message**
+(stop words and letters typical of each language, per paragraph, so a French mail with an English
+footer is fine); `Content-Language` and `<html lang>` are only hints.
+
+| code | meaning |
+|---|---|
+| `content.spelling.errors` | possible mistakes, with suggestions (minor; major from 5 different mistakes, or 3 making up 4 % of the words) |
+| `content.spelling.subject` | a mistake in the subject (major) |
+| `content.spelling.language_unsupported` | the language is not one of the spell-checked ones (info) |
+| `content.spelling.language_unknown` | text too unclear to be recognised (info) |
+| `content.spelling.unavailable` | pyspellchecker is not installed (info) |
+| `content.language.mismatch` | the declared language is not the one detected (minor) |
+
+Acronyms, capitalised names in the middle of a sentence, codes, URLs, addresses, the sender's name
+and the words of the sender and link domains are never reported; English words are tolerated in
+French or German text (`newsletter`, `email`). German and Dutch compounds are accepted when they are
+made of known words. Dictionaries are those of
+[pyspellchecker](https://pypi.org/project/pyspellchecker/) (`pip install 'poubelmail[spelling]'`,
+pure Python, no system package): very good for `fr`, `en` and `de`, rougher for the other
+languages (`es`, `it`, `nl`, `pt`: expect false positives).
+
+**The spell-checked languages are a deployment parameter**: `--spell-languages fr,en,de` /
+`POUBELMAIL_SPELL_LANGUAGES` (default `fr,en,de`). poubelmail refuses to start when a language has
+no installed dictionary. `GET /api/quality/plugins` reports `spelling.available`, `languages` and
+`installed`. With Docker the languages are a **build argument**; the image only contains their
+dictionaries and checks them by default:
+
+```
+docker build --build-arg SPELL_LANGUAGES=fr,en,es -t poubelmail .
+docker run -e POUBELMAIL_SPELL_LANGUAGES=fr,en ...     # any subset of the built-in ones
+```
+
+`python -m poubelmail.quality.spelling fr,en` deletes the other dictionaries of an installation
+(this is what the Dockerfile runs). The spelling checks are in the `email` section, so every
+`quality*` mailbox runs them; disable them for one user with `disabled_checks: ["content.spelling"]`.
 
 ### Transactional or bulk?
 

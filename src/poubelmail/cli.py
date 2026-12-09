@@ -22,7 +22,7 @@ from poubelmail.config import (
     parse_size,
 )
 from poubelmail.logbuffer import LogBuffer
-from poubelmail.quality import DnsPythonResolver, default_registry, ensure_plugins
+from poubelmail.quality import DnsPythonResolver, default_registry, ensure_plugins, spelling
 from poubelmail.smtp import SmtpServer
 from poubelmail.storage import Storage
 from poubelmail.web import WebServer
@@ -89,6 +89,7 @@ class Server:
         default_registry.load_modules(config.quality_plugins)
         if config.quality_dns:
             DnsPythonResolver()
+        spelling.configure(config.spell_languages or None)
         self.logs = LogBuffer(config.log_buffer, config.retention_days)
         self.storage = Storage(
             config.db_path,
@@ -259,6 +260,17 @@ class Server:
     help="Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR) by default; "
     "needs 'pip install poubelmail[quality-dns]'.",
 )
+@click.option(
+    "--spell-languages",
+    default=",".join(spelling.DEFAULT_LANGUAGES),
+    show_default=True,
+    envvar="POUBELMAIL_SPELL_LANGUAGES",
+    show_envvar=True,
+    help="Languages of the spell check of the quality analysis, comma or space separated "
+    "(language codes of pyspellchecker: fr, en, de, es, it, nl, pt...); the language of each "
+    "message is detected. The Docker image ships the dictionaries of its SPELL_LANGUAGES "
+    "build argument.",
+)
 @click.version_option(__version__, prog_name="poubelmail")
 def cli(
     host,
@@ -277,6 +289,7 @@ def cli(
     log_buffer,
     quality_plugins,
     quality_dns,
+    spell_languages,
 ) -> None:
     """Run poubelmail: a local disposable mailbox server for testing email sending.
 
@@ -317,7 +330,12 @@ def cli(
         tls_key=tls_key,
         quality_plugins=tuple(p for item in quality_plugins for p in item.split()),
         quality_dns=quality_dns,
+        spell_languages=spelling.parse_languages(spell_languages),
     )
+    try:
+        spelling.configure(config.spell_languages or None)
+    except ValueError as exc:
+        raise click.UsageError(f"--spell-languages: {exc}") from exc
     if auth_required and not auth_users:
         click.echo(
             "warning: --auth-required without --auth: create credentials with POST /api/auths",

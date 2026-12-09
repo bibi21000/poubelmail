@@ -275,6 +275,10 @@ def message_id_header(ctx: MailContext) -> Iterator[F]:
         )  # fmt: skip
 
 
+# "Subject:  two spaces", "Subject:\ttab" or trailing spaces, as written in the raw header
+_SUBJECT_PADDING = re.compile(rb"^subject:(?:[ \t]{2,}|\t)\S|^subject:.*\S[ \t]+\r?$", re.I | re.M)
+
+
 @check("headers.subject", category=CAT, description="Content of the Subject header")
 def subject_header(ctx: MailContext) -> Iterator[F]:
     """Content of the Subject header."""
@@ -315,7 +319,7 @@ def subject_header(ctx: MailContext) -> Iterator[F]:
             recommendation="Use at most one or two emoji in a subject.",
             location="Subject",
         )  # fmt: skip
-    if subject != subject.strip():
+    if _SUBJECT_PADDING.search(ctx.raw.partition(b"\r\n\r\n")[0].partition(b"\n\n")[0]):
         yield F(
             "headers.subject.whitespace", S.MINOR, "The Subject starts or ends with spaces",
             recommendation="Trim the subject.",

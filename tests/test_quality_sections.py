@@ -103,6 +103,12 @@ class TestPresets:
             ("QUALITY", ("email",)),
             ("quality-strict", ("email", "external")),
             ("quality-strict.team", ("email", "external")),
+            ("quality-strict-foo", ("email", "external")),
+            ("quality-strict-a-b", ("email", "external")),
+            ("quality-exp-foo", ALL),
+            ("quality-exp-strict", ALL),
+            ("quality-strict-exp-x", ("email", "external")),
+            ("Quality-Exp-Foo", ALL),
             ("quality-exp", ALL),
             ("quality-exp2", ALL),
             ("qualityteam", None),
@@ -137,6 +143,16 @@ class TestPresets:
         assert "auth.dkim.missing" in found["quality-exp"]
         assert reports["quality"]["checks_run"] < reports["quality-strict"]["checks_run"]
         assert reports["quality-strict"]["checks_run"] < reports["quality-exp"]["checks_run"]
+
+    def test_suffixed_mailboxes_follow_their_prefix(self, smtp, http):
+        boxes = ("quality-foo", "quality-strict-foo", "quality-exp-foo")
+        for box in boxes:
+            send(smtp, make(), f"{box}@example.com")
+        runs = [
+            http.get(f"/api/boxes/{box}/id/{i}/quality").get_json()["checks_run"]
+            for i, box in enumerate(boxes, 1)
+        ]
+        assert runs[0] < runs[1] < runs[2]
 
     def test_the_smtp_reply_follows_the_preset(self, smtp):
         assert "major" in send(smtp, make(), "quality-strict@example.com")

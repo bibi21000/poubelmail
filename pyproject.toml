@@ -27,14 +27,17 @@ server = [
     "aiosmtpd>=1.4.6,<2",
     "click>=8.1",
     "flask>=3.0",
-    "dnspython",
 ]
 # Optional DNS checks of the quality analysis (SPF, DMARC, DKIM keys, MX, reverse DNS).
 quality-dns = [
     "dnspython>=2.4",
 ]
+# Spell check of the quality analysis (pure Python, the dictionaries are bundled).
+spelling = [
+    "pyspellchecker>=0.8",
+]
 dev = [
-    "poubelmail[server,quality-dns]",
+    "poubelmail[server,quality-dns,spelling]",
     "pytest>=8.0",
     "ruff>=0.6",
     "build>=1.2",
