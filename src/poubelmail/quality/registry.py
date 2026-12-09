@@ -8,7 +8,7 @@ add checks of its own. Both can be added from outside poubelmail:
 
       from poubelmail.quality import Provider, Severity, check, register_provider
 
-      @check("my.check", category="content", description="...")
+      @check("my.check", category="content", section="email", description="...")
       def my_check(ctx): ...
 
       @register_provider
@@ -41,6 +41,21 @@ log = logging.getLogger("poubelmail.quality")
 CHECKS_GROUP = "poubelmail.quality.checks"
 PROVIDERS_GROUP = "poubelmail.quality.providers"
 
+#: The sections of the checks. ``email``: what the message says and how it is built;
+#: ``external``: what a *different* server adds or publishes afterwards (DKIM signature,
+#: Received hops, SPF/DMARC/DKIM/MX/PTR records); ``experimental``: heuristics that are
+#: not proven, such as the detection of fake (spoofed or phishing) mail.
+SECTION_EMAIL = "email"
+SECTION_EXTERNAL = "external"
+SECTION_EXPERIMENTAL = "experimental"
+SECTIONS = (SECTION_EMAIL, SECTION_EXTERNAL, SECTION_EXPERIMENTAL)
+
+SECTION_DESCRIPTIONS = (
+    (SECTION_EMAIL, "The message itself: headers, MIME, HTML, text, links, attachments"),
+    (SECTION_EXTERNAL, "What another server adds or publishes afterwards: DKIM, Received, DNS"),
+    (SECTION_EXPERIMENTAL, "Unproven heuristics, such as the detection of fake mail"),
+)
+
 CheckFunction = Callable[["MailContext"], Iterable[Finding] | None]
 
 
@@ -53,6 +68,7 @@ class Check:
     description: str
     func: CheckFunction
     builtin: bool = False
+    section: str = SECTION_EMAIL
 
 
 class Registry:
@@ -121,13 +137,21 @@ default_registry = Registry()
 
 
 def check(
-    check_id: str, *, category: str, description: str = "", registry: Registry | None = None
+    check_id: str,
+    *,
+    category: str,
+    description: str = "",
+    section: str = SECTION_EMAIL,
+    registry: Registry | None = None,
 ) -> Callable[[CheckFunction], CheckFunction]:
     """Register a function as a check.
 
     The function receives a :class:`~poubelmail.quality.context.MailContext` and returns (or
     yields) :class:`~poubelmail.quality.model.Finding` objects, or nothing when all is well.
+    ``section`` is one of :data:`SECTIONS`.
     """
+    if section not in SECTIONS:
+        raise ValueError(f"section must be one of: {', '.join(SECTIONS)}")
 
     def decorator(func: CheckFunction) -> CheckFunction:
         new = Check(
@@ -136,6 +160,7 @@ def check(
             description or (inspect.getdoc(func) or "").split("\n")[0],
             func,
             builtin=func.__module__.startswith("poubelmail.quality.checks"),
+            section=section,
         )
         (registry or default_registry).add_check(new, replace=True)
         func.quality_check = new  # type: ignore[attr-defined]

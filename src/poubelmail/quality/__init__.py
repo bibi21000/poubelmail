@@ -20,14 +20,17 @@ from poubelmail.quality.model import (
 )
 from poubelmail.quality.providers.base import Provider
 from poubelmail.quality.registry import (
+    SECTIONS,
     Check,
     Registry,
     check,
     default_registry,
     register_provider,
 )
+from poubelmail.quality.settings import QualitySettings
 
 __all__ = [
+    "SECTIONS",
     "Check",
     "DnsLookupError",
     "DnsPythonResolver",
@@ -35,6 +38,7 @@ __all__ = [
     "MailContext",
     "Provider",
     "QualityReport",
+    "QualitySettings",
     "Recommendation",
     "Registry",
     "Resolver",

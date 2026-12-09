@@ -375,7 +375,12 @@ def header_format(ctx: MailContext) -> Iterator[F]:
         )  # fmt: skip
 
 
-@check("headers.transport", category=CAT, description="What the delivery headers reveal")
+@check(
+    "headers.transport",
+    category=CAT,
+    section="external",
+    description="What the delivery headers reveal",
+)
 def transport(ctx: MailContext) -> Iterator[F]:
     """What the Received header added by poubelmail reveals about the sender."""
     hop = ctx.hop

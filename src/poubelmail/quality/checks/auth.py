@@ -96,7 +96,12 @@ def body_hash(body: bytes, signature: DkimSignature) -> str | None:
     return base64.b64encode(hashlib.new(algorithm, canonical).digest()).decode()
 
 
-@check("auth.dkim", category=CAT, description="DKIM signatures: structure and body hash")
+@check(
+    "auth.dkim",
+    category=CAT,
+    section="external",
+    description="DKIM signatures: structure and body hash",
+)
 def dkim(ctx: MailContext) -> Iterator[F]:
     """DKIM signatures: structure, covered headers and body hash (verified offline)."""
     signatures = dkim_signatures(ctx)
@@ -198,7 +203,12 @@ def _check_signature(ctx: MailContext, signature: DkimSignature) -> Iterator[F]:
         )  # fmt: skip
 
 
-@check("auth.alignment", category=CAT, description="DMARC alignment of SPF and DKIM")
+@check(
+    "auth.alignment",
+    category=CAT,
+    section="external",
+    description="DMARC alignment of SPF and DKIM",
+)
 def alignment(ctx: MailContext) -> Iterator[F]:
     """Whether DMARC could pass: the From domain must align with DKIM's d= or the envelope."""
     from_domain = ctx.from_domain

@@ -10,6 +10,7 @@ from poubelmail.quality.context import MailContext
 from poubelmail.quality.dns import Resolver
 from poubelmail.quality.model import Finding, QualityReport, ScoreCard
 from poubelmail.quality.registry import Registry, default_registry, load_builtin_plugins
+from poubelmail.quality.settings import QualitySettings
 
 log = logging.getLogger("poubelmail.quality")
 
@@ -43,6 +44,7 @@ def analyze(
     dns: Resolver | None = None,
     now: float | None = None,
     registry: Registry | None = None,
+    settings: QualitySettings | None = None,
 ) -> QualityReport:
     """Analyse a raw message and return its :class:`QualityReport`.
 
@@ -52,9 +54,11 @@ def analyze(
     :param mail_type: ``"transactional"``, ``"bulk"``, or ``"auto"`` to guess it.
     :param providers: names of the providers to score for (default: all the registered ones).
     :param dns: a resolver enabling the SPF / DMARC / DKIM-key / MX / PTR checks.
+    :param settings: per-user options: disabled checks, ignored findings, severity overrides.
     :raises UnknownProviderError: a requested provider does not exist.
     """
     registry = ensure_plugins(registry)
+    settings = settings or QualitySettings()
     selected = list(registry.providers) if providers is None else list(dict.fromkeys(providers))
     unknown = [name for name in selected if name not in registry.providers]
     if unknown:
@@ -79,6 +83,9 @@ def analyze(
     )
     generic: list[Finding] = []
     for check in registry.checks.values():
+        if not settings.check_enabled(check.id, check.section):
+            report.checks_disabled.append(check.id)
+            continue
         report.checks_run += 1
         try:
             found = list(check.func(ctx) or ())
@@ -89,10 +96,13 @@ def analyze(
         generic.extend(
             f if f.category else dataclasses.replace(f, category=check.category) for f in found
         )
+    generic = settings.apply(generic)
     report.overall.findings = generic
     for name in selected:
         provider = registry.providers[name]
-        adjusted = [a for f in generic if (a := provider.adjust(f, ctx)) is not None]
+        adjusted = settings.apply(
+            [a for f in generic if (a := provider.adjust(f, ctx)) is not None]
+        )
         try:
             extra = [
                 f if f.category else dataclasses.replace(f, category="provider")
@@ -102,7 +112,7 @@ def analyze(
             log.warning("quality provider %s failed: %r", name, exc)
             report.checks_failed[f"provider.{name}"] = repr(exc)
             extra = []
-        report.providers[name] = provider.scorecard(adjusted + extra)
+        report.providers[name] = provider.scorecard(adjusted + settings.apply(extra))
     report.recipient_providers = [
         name
         for name in selected

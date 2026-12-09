@@ -95,6 +95,20 @@
   table.auths td.actions { text-align: right; white-space: nowrap; }
   form.auth-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
   form.auth-form .error { grid-column: 1 / -1; color: var(--danger); font-size: 12.5px; min-height: 1em; }
+  table.users { border-collapse: collapse; width: 100%; margin-bottom: 14px; }
+  table.users td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.users td.actions { text-align: right; white-space: nowrap; }
+  form.user-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  form.user-form fieldset { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: 8px 12px; }
+  form.user-form legend { color: var(--muted); font-size: 12.5px; padding: 0 4px; }
+  form.user-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--muted); }
+  form.user-form label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+  form.user-form select, form.user-form textarea { padding: 6px; border: 1px solid var(--line); border-radius: 6px;
+                         background: var(--bg); color: var(--text); font: inherit; }
+  form.user-form textarea { font: 12px ui-monospace, monospace; min-height: 54px; }
+  form.user-form .checks { max-height: 190px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 10px; }
+  form.user-form .error { grid-column: 1 / -1; color: var(--danger); font-size: 12.5px; min-height: 1em; }
+  form.user-form .buttons { grid-column: 1 / -1; display: flex; gap: 8px; }
   dialog.wide { width: min(1150px, 96vw); }
   .logs-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .logs-toolbar input[type=text] { flex: 1; min-width: 140px; }
@@ -121,6 +135,7 @@
   <span class="status" id="status"></span>
   <span class="grow"></span>
   <button id="logs-btn" title="Show the server logs">Logs</button>
+  <button id="users-btn" title="Create and configure the users (mailboxes)">Users</button>
   <button id="auths-btn" title="Manage the SMTP credentials">SMTP auth</button>
   <label class="status"><input type="checkbox" id="auto" checked> auto-refresh</label>
 </header>
@@ -148,6 +163,36 @@
       and the errors. Invalid addresses refused by the server appear as warnings. The newest entries are kept in memory.</p>
   </div>
 </dialog>
+<dialog id="users-dialog" class="wide">
+  <div class="dlg-head"><h2>Users</h2><button id="users-close">Close</button></div>
+  <div class="dlg-body">
+    <p class="note">A user is a mailbox with its own maximum message size. Mailboxes named <code>quality…</code>
+      also get a deliverability score; the options below tune that analysis for the user.</p>
+    <div id="users-list"></div>
+    <form class="user-form" id="user-form" autocomplete="off">
+      <label>Name (mailbox, without the domain)<input type="text" id="u-name" required></label>
+      <label>Maximum message size (<code>200k</code>, <code>5M</code>, bytes…)<input type="text" id="u-size" placeholder="server default"></label>
+      <fieldset><legend>Quality analysis</legend>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+          <label>Mail type<select id="u-type"><option value="">auto</option><option>transactional</option><option>bulk</option></select></label>
+          <label>Minimum severity shown<select id="u-minsev"><option value="">all</option><option>minor</option><option>major</option><option>critical</option></select></label>
+          <label>DNS checks<select id="u-dns"><option value="">server default</option><option value="true">on</option><option value="false">off</option></select></label>
+        </div>
+      </fieldset>
+      <fieldset><legend>Sections of checks that run</legend>
+        <label class="inline"><input type="checkbox" id="u-sec-default" checked> Default of the mailbox name
+          (<code>quality</code>: email · <code>quality-strict</code>: email + external · <code>quality-exp</code>: all three)</label>
+        <div class="checks" id="u-sections"></div>
+      </fieldset>
+      <fieldset><legend>Providers scored (none selected: all)</legend><div class="checks" id="u-providers"></div></fieldset>
+      <fieldset><legend>Checks that run (uncheck to disable)</legend><div class="checks" id="u-checks"></div></fieldset>
+      <label>Ignored finding codes (one per line, wildcards allowed)<textarea id="u-ignored" placeholder="content.text.*"></textarea></label>
+      <label>Severity overrides (one <code>code=severity</code> per line)<textarea id="u-sev" placeholder="auth.dkim.missing=minor"></textarea></label>
+      <div class="error" id="u-error"></div>
+      <div class="buttons"><button type="submit" id="u-save">Save</button><button type="button" id="u-new">New user</button></div>
+    </form>
+  </div>
+</dialog>
 <dialog id="auths-dialog">
   <div class="dlg-head"><h2>SMTP authentication</h2><button id="auths-close">Close</button></div>
   <div class="dlg-body">
@@ -167,8 +212,9 @@
 const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [], qcard: "generic" };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const api = async (path, opts) => {
-  const r = await fetch(path, opts);
+const api = async (path, opts = {}) => {
+  // Tells the server that users written from here are kept even when their mailbox is empty.
+  const r = await fetch(path, { ...opts, headers: { "X-Poubelmail-Source": "web", ...(opts.headers || {}) } });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 };
@@ -319,6 +365,112 @@ $("logs-level").onchange = () => pollLogs(true);
 $("logs-q").oninput = () => { clearTimeout(logs.debounce); logs.debounce = setTimeout(() => pollLogs(true), 250); };
 $("logs-live").onchange = setLogsTimer;
 $("logs-clear").onclick = async () => { await api("/api/logs", { method: "DELETE" }); pollLogs(true); };
+
+// ---- users ----
+const userUi = { plugins: null, editing: null };
+const linesOf = (text) => text.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+async function loadPlugins() {
+  if (userUi.plugins) return userUi.plugins;
+  userUi.plugins = await api("/api/quality/plugins");
+  $("u-providers").innerHTML = userUi.plugins.providers.map((p) =>
+    `<label class="inline"><input type="checkbox" value="${esc(p.name)}"> ${esc(p.title)}</label>`).join("");
+  $("u-sections").innerHTML = userUi.plugins.sections.map((x) =>
+    `<label class="inline" title="${esc(x.description)}"><input type="checkbox" value="${esc(x.name)}"> ${esc(x.name)}</label>`).join("");
+  $("u-checks").innerHTML = userUi.plugins.checks.map((c) =>
+    `<label class="inline" title="${esc(c.description)}"><input type="checkbox" value="${esc(c.id)}" checked> ${esc(c.id)} <span class="meta">${esc(c.section)}</span></label>`).join("");
+  return userUi.plugins;
+}
+
+function fillUserForm(user) {
+  userUi.editing = user ? user.name : null;
+  const q = user ? user.quality : { disabled_checks: [], ignored_codes: [], severity_overrides: {}, providers: [] };
+  $("u-name").value = user ? user.name : "";
+  $("u-name").readOnly = !!user;
+  $("u-size").value = user ? user.max_size : "";
+  $("u-type").value = q.mail_type || "";
+  $("u-minsev").value = q.min_severity || "";
+  $("u-dns").value = q.dns === true ? "true" : q.dns === false ? "false" : "";
+  $("u-providers").querySelectorAll("input").forEach((i) => (i.checked = (q.providers || []).includes(i.value)));
+  $("u-checks").querySelectorAll("input").forEach((i) => (i.checked = !(q.disabled_checks || []).some((p) =>
+    new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$").test(i.value))));
+  const custom = Array.isArray(q.sections);
+  $("u-sec-default").checked = !custom;
+  $("u-sections").querySelectorAll("input").forEach((i) => {
+    i.checked = (custom ? q.sections : (user && user.effective_sections) || userUi.plugins.sections.map((x) => x.name)).includes(i.value);
+    i.disabled = !custom;
+  });
+  $("u-ignored").value = (q.ignored_codes || []).join("\n");
+  $("u-sev").value = Object.entries(q.severity_overrides || {}).map(([c, s]) => `${c}=${s}`).join("\n");
+  $("u-error").textContent = "";
+  $("u-save").textContent = user ? "Save changes" : "Create user";
+}
+
+async function loadUsers() {
+  const users = await api("/api/users");
+  $("users-list").innerHTML = users.length
+    ? '<table class="users">' + users.map((u) =>
+        `<tr><td><strong>${esc(u.name)}</strong> ${u.special ? '<span class="pill on">quality</span>' : ""}
+           <span class="pill off" title="${u.origin === "web" ? "Kept even when empty; its messages are purged like the others." : "Created through the API: removed once its mailbox has had messages and is empty."}">${esc(u.origin)}</span>
+           <div class="meta">max ${esc(u.max_size)} bytes · created ${fmtDate(u.created_at)}</div></td>
+         <td class="actions"><button data-act="edit" data-user="${esc(u.name)}">Edit</button>
+         <button class="danger" data-act="del" data-user="${esc(u.name)}">Delete</button></td></tr>`).join("") + "</table>"
+    : '<div class="empty">No users yet: mailboxes are created on the fly when mail arrives.</div>';
+  $("users-list").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+    const user = users.find((x) => x.name === b.dataset.user);
+    if (b.dataset.act === "edit") return fillUserForm(user);
+    if (!confirm(`Delete the user "${user.name}"? Its messages are kept.`)) return;
+    try { await api("/api/users/" + encodeURIComponent(user.name), { method: "DELETE" }); await loadUsers(); fillUserForm(null); refresh(true); }
+    catch (e) { $("u-error").textContent = e.message; }
+  }));
+}
+
+function userPayload() {
+  const overrides = {};
+  for (const line of linesOf($("u-sev").value)) {
+    const [code, sev] = line.split("=").map((x) => x.trim());
+    if (!code || !sev) throw new Error(`invalid override "${line}" (expected code=severity)`);
+    overrides[code] = sev;
+  }
+  const checks = [...$("u-checks").querySelectorAll("input")];
+  const quality = {
+    sections: $("u-sec-default").checked ? null
+      : [...$("u-sections").querySelectorAll("input:checked")].map((i) => i.value),
+    disabled_checks: checks.filter((i) => !i.checked).map((i) => i.value),
+    ignored_codes: linesOf($("u-ignored").value),
+    severity_overrides: overrides,
+    mail_type: $("u-type").value || null,
+    min_severity: $("u-minsev").value || null,
+    dns: $("u-dns").value === "" ? null : $("u-dns").value === "true",
+    providers: [...$("u-providers").querySelectorAll("input:checked")].map((i) => i.value),
+  };
+  const body = { quality };
+  if ($("u-size").value.trim()) body.max_size = $("u-size").value.trim();
+  return body;
+}
+
+async function openUsers() {
+  $("u-error").textContent = "";
+  try { await loadPlugins(); await loadUsers(); fillUserForm(null); } catch (e) { $("u-error").textContent = e.message; }
+  $("users-dialog").showModal();
+}
+
+$("users-btn").onclick = openUsers;
+$("users-close").onclick = () => $("users-dialog").close();
+$("u-new").onclick = () => fillUserForm(null);
+$("u-sec-default").onchange = () => $("u-sections").querySelectorAll("input").forEach((i) => (i.disabled = $("u-sec-default").checked));
+$("user-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("u-error").textContent = "";
+  try {
+    const name = $("u-name").value.trim();
+    await api("/api/users/" + encodeURIComponent(name), { method: userUi.editing ? "PATCH" : "PUT",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(userPayload()) });
+    await loadUsers();
+    fillUserForm((await api("/api/users/" + encodeURIComponent(name.toLowerCase()))));
+    refresh(true);
+  } catch (e) { $("u-error").textContent = e.message; }
+};
 
 // ---- SMTP credentials ----
 async function loadAuths() {

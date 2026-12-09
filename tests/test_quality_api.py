@@ -40,8 +40,8 @@ def test_the_quality_box_name_is_matched_by_prefix_but_not_loosely(smtp):
 
 
 def test_report_of_a_message_in_the_quality_box(smtp, http):
-    send(smtp, make(html=HTML))
-    data = http.get("/api/quality/id/1").get_json()
+    send(smtp, make(html=HTML), rcpt="quality-strict@example.com")
+    data = http.get("/api/quality-strict/id/1").get_json()
     report = data["quality"]
     assert report["score"] <= 79
     assert report["grade"] in ("C", "D", "F")
@@ -210,10 +210,10 @@ def test_a_box_called_quality_still_serves_its_messages_by_subject(smtp, http):
 
 
 def test_client_reports(smtp, client: PoubelmailClient):
-    send(smtp, make(html=HTML))
-    (message,) = client.wait_for_messages("quality", timeout=5)
+    send(smtp, make(html=HTML), rcpt="quality-strict@example.com")
+    (message,) = client.wait_for_messages("quality-strict", timeout=5)
     assert isinstance(message.quality, QualityReport)
-    assert message.quality.score == client.quality_report("quality", message.id).score
+    assert message.quality.score == client.quality_report("quality-strict", message.id).score
     assert message.quality.providers["gmail"].name == "gmail"
     assert message.quality.has("auth.dkim.missing")
     finding = next(f for f in message.quality.findings if f.code == "auth.dkim.missing")
@@ -221,20 +221,20 @@ def test_client_reports(smtp, client: PoubelmailClient):
     assert finding.recommendation
     assert "auth.dkim.missing" in str(finding)
     assert message.quality.providers["gmail"].guidelines
-    listed = client.list_messages("quality")
+    listed = client.list_messages("quality-strict")
     assert listed[0].quality["grade"] in "ABCDF"
 
     narrowed = client.quality_report(
-        "quality", message.id, provider="icloud", mail_type="bulk", min_severity="major"
+        "quality-strict", message.id, provider="icloud", mail_type="bulk", min_severity="major"
     )
     assert list(narrowed.providers) == ["icloud"]
     assert narrowed.mail_type == "bulk"
     assert {f.severity for f in narrowed.findings} <= {"major", "critical"}
     assert client.quality_report(
-        "quality", message.id, provider=["gmail", "yahoo"]
+        "quality-strict", message.id, provider=["gmail", "yahoo"]
     ).providers.keys() == {"gmail", "yahoo"}
     with pytest.raises(PoubelmailError, match="unknown provider"):
-        client.quality_report("quality", message.id, provider="nope")
+        client.quality_report("quality-strict", message.id, provider="nope")
 
 
 def test_client_analyze_without_sending(client: PoubelmailClient):
@@ -247,8 +247,8 @@ def test_client_analyze_without_sending(client: PoubelmailClient):
 
 
 def test_assert_score(smtp, client):
-    send(smtp, make())
-    report = client.quality_report("quality", 1)
+    send(smtp, make(), rcpt="quality-strict@example.com")
+    report = client.quality_report("quality-strict", 1)
     report.assert_score(0)
     with pytest.raises(AssertionError, match=r"below 100\n.*auth.dkim.missing"):
         report.assert_score(100)

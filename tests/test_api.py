@@ -248,7 +248,9 @@ class TestUsers:
     def test_create_user_with_default_limit(self, http):
         response = http.post("/api/users", json={"name": "Bob"})
         assert response.status_code == 201
-        assert response.get_json() == {"name": "bob", "max_size": 102400, "created": True}
+        body = response.get_json()
+        assert (body["name"], body["max_size"], body["created"]) == ("bob", 102400, True)
+        assert body["quality"]["disabled_checks"] == []
 
     def test_create_user_with_a_limit(self, http):
         assert http.post("/api/users", json={"name": "bob", "max_size": "1M"}).status_code == 201

@@ -215,6 +215,7 @@ class QualityReport:
     checks_run: int = 0
     #: ``code -> error`` of the checks that crashed (the report is still produced).
     checks_failed: dict[str, str] = field(default_factory=dict)
+    checks_disabled: list[str] = field(default_factory=list)
 
     @property
     def score(self) -> int:
@@ -265,6 +266,7 @@ class QualityReport:
                 },
                 "checks_run": self.checks_run,
                 "checks_failed": self.checks_failed,
+                "checks_disabled": self.checks_disabled,
             }
         )
         return data

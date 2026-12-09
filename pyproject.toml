@@ -27,6 +27,7 @@ server = [
     "aiosmtpd>=1.4.6,<2",
     "click>=8.1",
     "flask>=3.0",
+    "dnspython",
 ]
 # Optional DNS checks of the quality analysis (SPF, DMARC, DKIM keys, MX, reverse DNS).
 quality-dns = [

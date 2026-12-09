@@ -57,7 +57,12 @@ def rsa_key_bits(public_key_b64: str) -> int | None:
     return 4096
 
 
-@check("dns.skipped", category=CAT, description="Tells when the DNS checks are not run")
+@check(
+    "dns.skipped",
+    category=CAT,
+    section="external",
+    description="Tells when the DNS checks are not run",
+)
 def dns_skipped(ctx: MailContext) -> Iterator[F]:
     """Tells when the DNS checks are not run."""
     if ctx.dns is None:
@@ -70,7 +75,12 @@ def dns_skipped(ctx: MailContext) -> Iterator[F]:
         )  # fmt: skip
 
 
-@check("dns.spf", category=CAT, description="SPF record of the envelope sender domain")
+@check(
+    "dns.spf",
+    category=CAT,
+    section="external",
+    description="SPF record of the envelope sender domain",
+)
 def spf(ctx: MailContext) -> Iterator[F]:
     """SPF record of the envelope sender domain."""
     resolver = ctx.dns
@@ -128,7 +138,7 @@ def spf(ctx: MailContext) -> Iterator[F]:
         )  # fmt: skip
 
 
-@check("dns.dmarc", category=CAT, description="DMARC policy of the From domain")
+@check("dns.dmarc", category=CAT, section="external", description="DMARC policy of the From domain")
 def dmarc(ctx: MailContext) -> Iterator[F]:
     """DMARC policy of the From domain."""
     resolver = ctx.dns
@@ -186,7 +196,9 @@ def dmarc(ctx: MailContext) -> Iterator[F]:
         )  # fmt: skip
 
 
-@check("dns.dkim", category=CAT, description="DKIM public keys published in DNS")
+@check(
+    "dns.dkim", category=CAT, section="external", description="DKIM public keys published in DNS"
+)
 def dkim_keys(ctx: MailContext) -> Iterator[F]:
     """DKIM public keys published in DNS."""
     resolver = ctx.dns
@@ -240,7 +252,12 @@ def dkim_keys(ctx: MailContext) -> Iterator[F]:
                 )  # fmt: skip
 
 
-@check("dns.mx", category=CAT, description="The sender domains can receive replies and bounces")
+@check(
+    "dns.mx",
+    category=CAT,
+    section="external",
+    description="The sender domains can receive replies and bounces",
+)
 def sender_mx(ctx: MailContext) -> Iterator[F]:
     """The sender domains can receive replies and bounces."""
     resolver = ctx.dns
@@ -267,7 +284,12 @@ def sender_mx(ctx: MailContext) -> Iterator[F]:
             )  # fmt: skip
 
 
-@check("dns.ptr", category=CAT, description="Forward-confirmed reverse DNS of the sending IP")
+@check(
+    "dns.ptr",
+    category=CAT,
+    section="external",
+    description="Forward-confirmed reverse DNS of the sending IP",
+)
 def reverse_dns(ctx: MailContext) -> Iterator[F]:
     """Forward-confirmed reverse DNS of the sending IP."""
     resolver = ctx.dns

@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from poubelmail.mailparse import parse_message
 
@@ -40,7 +41,10 @@ CREATE INDEX IF NOT EXISTS idx_messages_received ON messages (received_at);
 CREATE TABLE IF NOT EXISTS users (
     name       TEXT PRIMARY KEY,
     max_size   INTEGER NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    quality    TEXT NOT NULL DEFAULT '{}',
+    origin     TEXT NOT NULL DEFAULT 'web',
+    had_messages INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS auths (
     username   TEXT PRIMARY KEY,
@@ -53,6 +57,10 @@ _SUMMARY_COLUMNS = (
     "id, box, received_at, kind, mail_from, rcpt_to, rcpt_tos, subject, from_header, "
     "to_header, size, attachments, smtp_code, smtp_reply"
 )
+
+#: A user last written from the web UI (kept for good) or through the API (removed when emptied).
+ORIGIN_WEB = "web"
+ORIGIN_API = "api"
 
 KIND_MESSAGE = "message"
 KIND_REJECTED = "rejected"
@@ -164,6 +172,14 @@ class Storage:
             if path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            columns = {r[1] for r in self._conn.execute("PRAGMA table_info(users)")}
+            for column, ddl in (
+                ("quality", "TEXT NOT NULL DEFAULT '{}'"),
+                ("origin", "TEXT NOT NULL DEFAULT 'web'"),  # old users are kept for good
+                ("had_messages", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in columns:  # database created by an older version
+                    self._conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -219,6 +235,7 @@ class Storage:
             )
             self._conn.commit()
             message_id = int(cursor.lastrowid or 0)
+            self._prune_users()  # marks the users that have now had a message
             self.purge()
         return message_id
 
@@ -340,6 +357,7 @@ class Storage:
                 "DELETE FROM messages WHERE box = ? AND id = ?", (box, message_id)
             )
             self._conn.commit()
+            self._prune_users()
         return cursor.rowcount > 0
 
     def clear_box(self, box: str) -> int:
@@ -347,6 +365,7 @@ class Storage:
         with self._lock:
             cursor = self._conn.execute("DELETE FROM messages WHERE box = ?", (box,))
             self._conn.commit()
+            self._prune_users()
         return cursor.rowcount
 
     def count(self) -> int:
@@ -385,6 +404,7 @@ class Storage:
         with self._lock:
             cursor = self._conn.execute("DELETE FROM messages WHERE received_at < ?", (cutoff,))
             self._conn.commit()
+            self._prune_users()
         return cursor.rowcount
 
     def purge(self) -> int:
@@ -398,22 +418,70 @@ class Storage:
                     (self.max_messages,),
                 )
                 self._conn.commit()
+                self._prune_users()
             deleted += cursor.rowcount
         return deleted
 
     # ------------------------------------------------------------------ users
 
-    def set_user(self, name: str, max_size: int) -> bool:
-        """Create or update a user. Returns ``True`` when the user was created."""
+    def set_user(
+        self,
+        name: str,
+        max_size: int,
+        quality: dict[str, Any] | None = None,
+        *,
+        origin: str = ORIGIN_API,
+    ) -> bool:
+        """Create or update a user. Returns ``True`` when the user was created.
+
+        ``quality`` replaces the stored quality settings; ``None`` keeps them unchanged.
+        ``origin`` says who made the change: a user last written from the web UI
+        (:data:`ORIGIN_WEB`) is kept for good; one last written through the API
+        (:data:`ORIGIN_API`) is deleted once it has had messages and has none left.
+        """
+        if origin not in (ORIGIN_WEB, ORIGIN_API):
+            raise ValueError(f"origin must be {ORIGIN_WEB!r} or {ORIGIN_API!r}")
         with self._lock:
             exists = self._conn.execute("SELECT 1 FROM users WHERE name = ?", (name,)).fetchone()
-            self._conn.execute(
-                "INSERT INTO users (name, max_size, created_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(name) DO UPDATE SET max_size = excluded.max_size",
-                (name, max_size, time.time()),
-            )
+            now = time.time()
+            if quality is None:
+                self._conn.execute(
+                    "INSERT INTO users (name, max_size, created_at, origin) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(name) DO UPDATE SET max_size = excluded.max_size, "
+                    "origin = excluded.origin",
+                    (name, max_size, now, origin),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO users (name, max_size, created_at, quality, origin) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
+                    "max_size = excluded.max_size, quality = excluded.quality, "
+                    "origin = excluded.origin",
+                    (name, max_size, now, json.dumps(quality, sort_keys=True), origin),
+                )
             self._conn.commit()
+            self._prune_users()
         return exists is None
+
+    def _prune_users(self) -> None:
+        """Forget the API-made users whose mailbox has been emptied (lock held by the caller)."""
+        has_messages = "EXISTS (SELECT 1 FROM messages WHERE messages.box = users.name)"
+        self._conn.execute(
+            "UPDATE users SET had_messages = 1 "
+            f"WHERE origin = ? AND had_messages = 0 AND {has_messages}",
+            (ORIGIN_API,),
+        )
+        self._conn.execute(
+            f"DELETE FROM users WHERE origin = ? AND had_messages = 1 AND NOT {has_messages}",
+            (ORIGIN_API,),
+        )
+        self._conn.commit()
+
+    def get_user_quality(self, name: str) -> dict[str, Any]:
+        """The stored quality settings of a user (``{}`` when unknown or never customised)."""
+        with self._lock:
+            row = self._conn.execute("SELECT quality FROM users WHERE name = ?", (name,)).fetchone()
+        return json.loads(row["quality"]) if row else {}
 
     def get_user_max_size(self, name: str) -> int | None:
         with self._lock:
@@ -425,9 +493,14 @@ class Storage:
     def list_users(self) -> list[dict[str, object]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT name, max_size, created_at FROM users ORDER BY name"
+                "SELECT name, max_size, created_at, quality, origin FROM users ORDER BY name"
             ).fetchall()
-        return [dict(row) for row in rows]
+        users: list[dict[str, object]] = []
+        for row in rows:
+            user = dict(row)
+            user["quality"] = json.loads(user["quality"])  # type: ignore[arg-type]
+            users.append(user)
+        return users
 
     def delete_user(self, name: str) -> bool:
         with self._lock:

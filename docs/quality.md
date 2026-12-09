@@ -17,6 +17,14 @@ The SMTP reply already carries the result, which you will see in your sender's l
 Mailboxes named `quality`, `quality1`, `quality-gmail`, `quality.news`... are analysed (but not
 `qualityteam`). Any message of any mailbox can also be analysed on demand (see the API).
 
+Which checks run depends on the mailbox (see [Sections](#sections-of-checks)):
+
+| mailbox | sections run |
+|---|---|
+| `quality` (and `quality1`, `quality-gmail`...) | `email` |
+| `quality-strict` | `email` + `external` |
+| `quality-exp` | `email` + `external` + `experimental` |
+
 ## Scoring
 
 The score is deliberately severe. It starts at 100, then every finding removes points
@@ -43,11 +51,51 @@ provider requirement), **minor** (weak signal), **info** (good to know).
 | content        | malformed HTML, missing DOCTYPE/title, scripts/iframes/forms/`javascript:`/meta refresh/event handlers/external CSS/`<base>`, hidden text, image-only messages, images without alt, `data:` and relative image URLs, missing `cid:` parts, tracking pixels, link shorteners, IP and non-public hosts, `user@host` links, deceptive link text, punycode, spam wording, capitals, exclamation marks |
 | attachments    | executables (by extension and by `MZ` signature), double extensions, macro documents, HTML/SVG, archives, wrong content type, empty files, attachment-only messages |
 | size           | message size, HTML over 100 KB (Gmail clipping), per-provider limits |
+| authenticity   | *(experimental section)* fake-mail detection: brand impersonation, look-alike domains, phishing links and wording, forged sender addresses, phishing-kit attachments |
 | unsubscribe    | for bulk mail: `List-Unsubscribe`, RFC 8058 one-click (`List-Unsubscribe-Post`), https URL, DKIM coverage of those headers, visible unsubscribe link |
 
 poubelmail works **offline** by default: the DNS checks are skipped (and a single `info`
 finding says so). Enable them with `--quality-dns` (or `?dns=1`) after
 `pip install 'poubelmail[quality-dns]'`.
+
+## Sections of checks
+
+Every check belongs to one section:
+
+* **`email`**: the message itself: headers, MIME structure, HTML, text, links, attachments, size,
+  unsubscribe. Everything the sender controls by writing the message.
+* **`external`**: what *another* server adds or publishes afterwards, which the sender cannot
+  see in the message he wrote: the DKIM signature (`auth.dkim`, `auth.alignment`), the `Received`
+  hop (`headers.transport`) and every DNS check (`dns.*`: SPF, DMARC, DKIM keys, MX, PTR).
+* **`experimental`**: heuristics that are not proven. Today: the fake-mail detector below.
+
+A check is declared in a section with `@check("my.check", category="x", section="external")`
+(default: `email`). `GET /api/quality/plugins` lists the section of every check, the sections
+and the presets of the `quality*` mailboxes. A user can pick its own sections with the `sections`
+setting (`["email", "external"]`; `null` restores the default of its mailbox name); the reports
+list the checks that did not run in `checks_disabled`. A message analysed on demand without a
+user (`POST /api/quality/analyze`) runs every section.
+
+### Experimental: the fake-mail detector
+
+"If I had to build my own detector of fake e-mail": the `experimental` section looks for the
+signs that a message pretends to be somebody else. Each sign has a weight; `fake.verdict` adds
+them up into a *fakeness* (0-100): `>= 60` is `fake.verdict.likely_fake` (critical), `>= 30`
+`fake.verdict.suspicious` (major), `>= 15` `fake.verdict.weak_signs` (info). The detail of the
+verdict lists the signs. Heuristics are not proof: expect false positives.
+
+| check | signs |
+|---|---|
+| `fake.identity` | display name containing another address or claiming a brand (PayPal, Apple, Amazon, banks, La Poste...) sent from a domain that is not the brand's, official-sounding name on a free mailbox, Reply-To on a free mailbox or on another domain |
+| `fake.lookalike` | sender or link domain imitating a brand (`paypa1.com`, `rnicrosoft.com`, `paypal-login.com`, `paypal.com.evil.io`), punycode (`xn--`), mixed alphabets in the domain or the display name |
+| `fake.links` | link text naming a brand while the link goes elsewhere, login/verify links on throw-away TLDs (`.top`, `.xyz`, `.click`...), `javascript:`/`data:` links, very deep sub-domains |
+| `fake.language` | credential requests ("verify your account"), threats and deadlines, scam vocabulary (gift cards, crypto, lottery), the threat + credentials phishing pattern, generic greeting, QR-code lures (English and French) |
+| `fake.forgery` | From, envelope and Message-ID domains with nothing in common, message addressed to its own sender from another server, `Sender` of another domain |
+| `fake.attachments` | HTML/SVG attachments (fake login pages), archives whose password is in the message |
+
+The brands and their real domains are the `BRANDS` table of
+`poubelmail/quality/checks/experimental.py`; a plugin can extend it, or add its own
+`experimental` checks.
 
 ### Transactional or bulk?
 
@@ -112,6 +160,52 @@ print(report.providers["icloud"].recommendations)
 client.quality_report("alice", 3, provider="yahoo", mail_type="bulk")
 client.analyze_quality(email_message, mail_from="bounce@my-domain.com")   # without sending
 ```
+
+## Per-user settings
+
+Every user (mailbox) has quality settings, applied to the analysis of the mail it receives (the
+SMTP reply, the message detail, the listing and `/api/quality/analyze?user=<name>`). They are
+edited from the **Users** dialog of the web UI or through the API; they are validated against the
+registered checks and providers (a typo is a `400`). Query-string options
+(`?type=`, `?provider=`, `?dns=`, `?min_severity=`) always win over them.
+
+| Key | Meaning |
+|---|---|
+| `disabled_checks` | check ids that do not run (`content.links`, wildcards allowed: `headers.*`) |
+| `ignored_codes` | finding codes (or wildcards) removed from the reports |
+| `severity_overrides` | `{code-or-wildcard: severity}`; the most specific pattern wins |
+| `mail_type` | default `auto` / `transactional` / `bulk` |
+| `providers` | providers scored by default (empty: all) |
+| `min_severity` | default minimal severity of the listed findings |
+| `dns` | force the DNS checks on/off (`null`: follow `--quality-dns`) |
+| `sections` | sections of checks that run (`email`, `external`, `experimental`); `null`: the default of the mailbox name |
+
+```
+POST  /api/users                   {"name": "quality-gmail", "max_size": "2M", "quality": {...}}
+GET   /api/users[/<name>]          every option of the users
+PUT   /api/users/<name>            create or replace (settings kept when "quality" is absent)
+PATCH /api/users/<name>            change only the given options (404 if the user is unknown)
+GET   /api/users/<name>/quality
+PUT   /api/users/<name>/quality    replace the settings        PATCH: merge (null resets a key)
+```
+
+```python
+client.create_user("quality-gmail", max_size="2M",
+                   quality={"providers": ["gmail"], "disabled_checks": ["content.links"]})
+client.set_user_quality("quality-gmail", {"severity_overrides": {"auth.dkim.*": "minor"}}, merge=True)
+```
+
+Reports list the checks skipped for the user in `checks_disabled`.
+
+### Lifetime of a user
+
+A mailbox created by an incoming mail has no user record and disappears when it is empty. A user
+written **through the API** (`POST`/`PUT`/`PATCH` on `/api/users…`) is removed, with its size limit
+and settings, as soon as it has received messages and none is left (deleted, cleared or purged by
+the retention rules). A user written **from the web UI** (requests carrying the header
+`X-Poubelmail-Source: web`) is kept for good; its messages are purged like any other. The last
+writer decides, and `origin` (`web` / `api`) is shown in the user. Users of databases created by
+an older version are treated as web users.
 
 ## Plugins: add a provider or a check
 

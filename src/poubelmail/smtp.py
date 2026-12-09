@@ -54,7 +54,7 @@ from poubelmail.address import (
 from poubelmail.config import ServerConfig
 from poubelmail.mailparse import NULL_SENDER_BOX, box_name
 from poubelmail.quality import analyze
-from poubelmail.quality.special import is_quality_box
+from poubelmail.quality.special import is_quality_box, settings_for_box
 from poubelmail.storage import STAGE_DATA, STAGE_DISCONNECT, STAGE_RCPT, Storage
 
 log = logging.getLogger("poubelmail.smtp")
@@ -252,11 +252,18 @@ class PoubelHandler:
 
     # ---------------------------------------------------------------- quality
 
-    @staticmethod
-    def _quality_note(box, message_id, sender, envelope, raw) -> str:
+    def _quality_note(self, box, message_id, sender, envelope, raw) -> str:
         """Analyse a message sent to a ``quality`` mailbox; the result goes in the reply."""
         try:
-            report = analyze(raw, mail_from=sender, rcpt_tos=list(envelope.rcpt_tos))
+            settings = settings_for_box(box, self.storage.get_user_quality(box))
+            report = analyze(
+                raw,
+                mail_from=sender,
+                rcpt_tos=list(envelope.rcpt_tos),
+                mail_type=settings.mail_type or "auto",
+                providers=settings.providers or None,
+                settings=settings,
+            )
         except Exception:  # the analysis must never make the delivery fail
             log.exception("quality analysis of message %s failed", message_id)
             return ""

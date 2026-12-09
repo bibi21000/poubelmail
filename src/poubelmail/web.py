@@ -26,8 +26,10 @@ from poubelmail.quality import (
     ensure_plugins,
 )
 from poubelmail.quality.context import MAIL_TYPES
-from poubelmail.quality.special import is_quality_box
-from poubelmail.storage import Storage, StoredMessage, iso
+from poubelmail.quality.registry import SECTION_DESCRIPTIONS
+from poubelmail.quality.settings import QualitySettings
+from poubelmail.quality.special import PRESETS, is_quality_box, settings_for_box
+from poubelmail.storage import ORIGIN_API, ORIGIN_WEB, Storage, StoredMessage, iso
 
 log = logging.getLogger("poubelmail.web")
 
@@ -141,10 +143,21 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
         providers: list[str] | None
         resolver: DnsPythonResolver | None
         min_severity: Severity
+        settings: QualitySettings
 
-    def quality_options() -> QualityOptions:
-        """Read ``type``, ``provider``, ``dns`` and ``min_severity`` from the query string."""
-        mail_type = request.args.get("type", "auto").lower()
+    def user_settings(name: str | None) -> QualitySettings:
+        """The stored quality settings of a user (the defaults for an unknown user)."""
+        if not name:
+            return QualitySettings()
+        return settings_for_box(name, storage.get_user_quality(name.lower()))
+
+    def quality_options(user: str | None = None) -> QualityOptions:
+        """Read ``type``, ``provider``, ``dns`` and ``min_severity`` from the query string.
+
+        The query string wins over the settings of ``user``, which win over the defaults.
+        """
+        settings = user_settings(user)
+        mail_type = request.args.get("type", settings.mail_type or "auto").lower()
         if mail_type not in MAIL_TYPES:
             raise ValueError(f"type must be one of: {', '.join(MAIL_TYPES)}")
         names = [
@@ -152,11 +165,10 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             for value in request.args.getlist("provider")
             for n in value.split(",")
             if n.strip()
-        ]
+        ] or list(settings.providers)
         dns_arg = request.args.get("dns")
-        want_dns = (
-            config.quality_dns if dns_arg is None else dns_arg.lower() in ("1", "true", "yes", "on")
-        )
+        default_dns = config.quality_dns if settings.dns is None else settings.dns
+        want_dns = default_dns if dns_arg is None else dns_arg.lower() in ("1", "true", "yes", "on")
         resolver = None
         if want_dns:
             if not resolver_cache:
@@ -165,8 +177,10 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                 except RuntimeError as exc:
                     raise ValueError(str(exc)) from None
             resolver = resolver_cache[0]
-        severity = Severity.parse(request.args.get("min_severity", "info"))
-        return QualityOptions(mail_type, names or None, resolver, severity)
+        severity = Severity.parse(
+            request.args.get("min_severity") or settings.min_severity or Severity.INFO
+        )
+        return QualityOptions(mail_type, names or None, resolver, severity, settings)
 
     def run_quality(message: StoredMessage, options: QualityOptions) -> QualityReport:
         try:
@@ -178,6 +192,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                 mail_type=options.mail_type,
                 providers=options.providers,
                 dns=options.resolver,
+                settings=options.settings,
             )
         except UnknownProviderError as exc:
             raise ValueError(str(exc)) from None
@@ -311,7 +326,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
         summaries = [summary_dict(m) for m in messages]
         if is_quality_box(box) or request.args.get("quality") in ("1", "true"):
             try:
-                options = quality_options()
+                options = quality_options(box)
                 for summary, message in zip(summaries, messages, strict=True):
                     full = (
                         storage.get_message(box, message.id) if message.kind == "message" else None
@@ -340,7 +355,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
         detail = detail_dict(message, parse_message(message.raw))
         if is_quality_box(message.box) and message.kind == "message":
             try:
-                options = quality_options()
+                options = quality_options(message.box)
                 report = run_quality(message, options)
             except ValueError as exc:
                 return _error(400, str(exc))
@@ -402,7 +417,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
         if message.kind != "message":
             return _error(400, "a rejected-envelope record has no content to analyse")
         try:
-            options = quality_options()
+            options = quality_options(box)
             report = run_quality(message, options)
         except ValueError as exc:
             return _error(400, str(exc))
@@ -418,7 +433,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
         if not body.strip():
             return _error(400, "the request body must be the raw message (message/rfc822)")
         try:
-            options = quality_options()
+            options = quality_options(request.args.get("user"))
             report = analyze(
                 re.sub(rb"\r?\n", b"\r\n", body),
                 mail_from=request.args.get("mail_from", ""),
@@ -426,6 +441,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                 mail_type=options.mail_type,
                 providers=options.providers,
                 dns=options.resolver,
+                settings=options.settings,
             )
         except ValueError as exc:
             return _error(400, str(exc))
@@ -443,8 +459,16 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                         "category": c.category,
                         "description": c.description,
                         "builtin": c.builtin,
+                        "section": c.section,
                     }
                     for c in registry.checks.values()
+                ],
+                "sections": [
+                    {"name": name, "description": text} for name, text in SECTION_DESCRIPTIONS
+                ],
+                "presets": [
+                    {"mailbox": mailbox, "sections": list(sections)}
+                    for mailbox, sections in PRESETS
                 ],
                 "providers": [
                     {
@@ -461,27 +485,71 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
 
     # ------------------------------------------------------------------ users
 
-    @app.get("/api/users")
-    def list_users():
-        return jsonify(
-            [
-                {"name": u["name"], "max_size": u["max_size"], "created_at": iso(u["created_at"])}  # type: ignore[arg-type]
-                for u in storage.list_users()
-            ]
-        )
+    def user_dict(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": user["name"],
+            "max_size": user["max_size"],
+            "created_at": iso(user["created_at"]),  # type: ignore[arg-type]
+            "quality": QualitySettings.from_dict(user["quality"]).to_dict(),  # type: ignore[arg-type]
+            "effective_sections": settings_for_box(str(user["name"]), user["quality"]).sections,  # type: ignore[arg-type]
+            "origin": user["origin"],
+            "special": "quality" if is_quality_box(str(user["name"])) else None,
+        }
 
-    def save_user(name: str, body: dict[str, Any]):
+    def request_origin() -> str:
+        """``web`` when the request comes from the web UI (``X-Poubelmail-Source: web``)."""
+        return ORIGIN_WEB if request.headers.get("X-Poubelmail-Source") == "web" else ORIGIN_API
+
+    def clean_user_name(name: str) -> str | None:
         name = name.strip().lower()
-        if not name or "/" in name or "@" in name:
+        return None if not name or "/" in name or "@" in name else name
+
+    def parse_quality(value: Any, current: dict[str, Any] | None = None):
+        """Validate a ``quality`` object; with ``current``, merge it (``null`` resets a key)."""
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("'quality' must be a JSON object")
+        merged = {**current, **value} if current is not None else dict(value)
+        if current is not None:
+            merged = {k: v for k, v in merged.items() if k not in value or value[k] is not None}
+        return QualitySettings.from_dict(merged, ensure_plugins()).to_dict()
+
+    def save_user(name: str, body: dict[str, Any], *, partial: bool = False):
+        """Create or update a user. ``partial``: keep what the body does not mention."""
+        cleaned = clean_user_name(name)
+        if cleaned is None:
             return _error(400, "invalid user name (use the mailbox name without the domain)")
+        name = cleaned
+        existing = next((u for u in storage.list_users() if u["name"] == name), None)
+        if partial and existing is None:
+            return _error(404, f"user {name!r} not found")
         try:
-            max_size = parse_size(body.get("max_size", config.max_size))
+            if "max_size" in body or existing is None or not partial:
+                default = int(existing["max_size"]) if existing and partial else config.max_size  # type: ignore[call-overload]
+                max_size = parse_size(body.get("max_size", default))
+            else:
+                max_size = int(existing["max_size"])  # type: ignore[call-overload]
+            quality = None
+            if "quality" in body:
+                current = existing["quality"] if existing and partial else None
+                quality = parse_quality(body["quality"], current)  # type: ignore[arg-type]
         except ValueError as exc:
             return _error(400, str(exc))
-        created = storage.set_user(name, max_size)
-        return jsonify({"name": name, "max_size": max_size, "created": created}), (
-            201 if created else 200
-        )
+        created = storage.set_user(name, max_size, quality, origin=request_origin())
+        saved = next(u for u in storage.list_users() if u["name"] == name)
+        return jsonify({**user_dict(saved), "created": created}), (201 if created else 200)
+
+    @app.get("/api/users")
+    def list_users():
+        return jsonify([user_dict(u) for u in storage.list_users()])
+
+    @app.get("/api/users/<name>")
+    def get_user(name: str):
+        user = next((u for u in storage.list_users() if u["name"] == name.lower()), None)
+        if user is None:
+            return _error(404, f"user {name.lower()!r} not found")
+        return jsonify(user_dict(user))
 
     @app.post("/api/users")
     def create_user():
@@ -494,6 +562,37 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
     @app.put("/api/users/<name>")
     def put_user(name: str):
         return save_user(name, _json_body())
+
+    @app.patch("/api/users/<name>")
+    def patch_user(name: str):
+        return save_user(name, _json_body(), partial=True)
+
+    @app.get("/api/users/<name>/quality")
+    def get_user_quality(name: str):
+        user = next((u for u in storage.list_users() if u["name"] == name.lower()), None)
+        if user is None:
+            return _error(404, f"user {name.lower()!r} not found")
+        return jsonify(user_dict(user)["quality"])
+
+    @app.route("/api/users/<name>/quality", methods=["PUT", "PATCH"])
+    def put_user_quality(name: str):
+        """Replace (PUT) or merge (PATCH) the quality settings of an existing user."""
+        name = name.lower()
+        user = next((u for u in storage.list_users() if u["name"] == name), None)
+        if user is None:
+            return _error(404, f"user {name!r} not found")
+        try:
+            current = user["quality"] if request.method == "PATCH" else None
+            settings = parse_quality(_json_body(), current)  # type: ignore[arg-type]
+        except ValueError as exc:
+            return _error(400, str(exc))
+        storage.set_user(
+            name,
+            int(user["max_size"]),
+            settings,
+            origin=request_origin(),  # type: ignore[call-overload]
+        )
+        return jsonify(QualitySettings.from_dict(settings).to_dict())
 
     @app.delete("/api/users/<name>")
     def delete_user(name: str):

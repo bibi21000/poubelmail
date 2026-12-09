@@ -511,15 +511,57 @@ class PoubelmailClient:
 
     # ------------------------------------------------------------------ users
 
-    def create_user(self, name: str, max_size: int | str | None = None) -> dict[str, Any]:
+    def create_user(
+        self,
+        name: str,
+        max_size: int | str | None = None,
+        quality: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Create (or update) a user with a maximum message size (``"200k"``, ``1048576``...).
 
-        Without ``max_size`` the server default (100k) is used.
+        Without ``max_size`` the server default (100k) is used. ``quality`` holds the quality
+        settings (see :meth:`set_user_quality`).
         """
         body: dict[str, Any] = {"name": name}
         if max_size is not None:
             body["max_size"] = max_size
+        if quality is not None:
+            body["quality"] = quality
         return self._json("POST", "/api/users", body=body)
+
+    def user(self, name: str) -> dict[str, Any]:
+        """One user: ``name``, ``max_size``, ``created_at`` and its ``quality`` settings."""
+        return self._json("GET", "/api/users/" + urllib.parse.quote(name, safe=""))
+
+    def update_user(
+        self,
+        name: str,
+        max_size: int | str | None = None,
+        quality: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Change some options of an existing user; what is not given is left untouched."""
+        body: dict[str, Any] = {}
+        if max_size is not None:
+            body["max_size"] = max_size
+        if quality is not None:
+            body["quality"] = quality
+        return self._json("PATCH", "/api/users/" + urllib.parse.quote(name, safe=""), body=body)
+
+    def user_quality(self, name: str) -> dict[str, Any]:
+        """The quality settings of a user."""
+        return self._json("GET", "/api/users/" + urllib.parse.quote(name, safe="") + "/quality")
+
+    def set_user_quality(
+        self, name: str, settings: dict[str, Any], *, merge: bool = False
+    ) -> dict[str, Any]:
+        """Replace (or, with ``merge=True``, update) the quality settings of a user.
+
+        Keys: ``disabled_checks`` (check ids or wildcards), ``ignored_codes``,
+        ``severity_overrides`` (``{code: severity}``), ``mail_type``, ``providers``,
+        ``min_severity`` and ``dns``. ``None`` resets a key when merging.
+        """
+        path = "/api/users/" + urllib.parse.quote(name, safe="") + "/quality"
+        return self._json("PATCH" if merge else "PUT", path, body=settings)
 
     def users(self) -> list[dict[str, Any]]:
         return self._json("GET", "/api/users")
