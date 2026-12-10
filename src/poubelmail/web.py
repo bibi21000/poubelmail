@@ -13,7 +13,8 @@ from typing import Any
 from flask import Flask, Response, jsonify, request, send_file
 from werkzeug.serving import BaseWSGIServer, make_server
 
-from poubelmail import __version__
+from poubelmail import __version__, pdfexport
+from poubelmail import reply as reply_mod
 from poubelmail.config import ServerConfig, parse_size
 from poubelmail.logbuffer import LEVELS, LogBuffer
 from poubelmail.mailparse import ParsedMessage, parse_message
@@ -36,6 +37,8 @@ log = logging.getLogger("poubelmail.web")
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_LOG_LIMIT = 5000
+#: Most messages that can be put in one PDF.
+MAX_PDF_MESSAGES = 200
 
 
 def parse_since(value: str) -> float:
@@ -130,7 +133,12 @@ def _json_body() -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = None) -> Flask:
+def create_app(
+    storage: Storage,
+    config: ServerConfig,
+    logs: LogBuffer | None = None,
+    replies: reply_mod.ReplyService | None = None,
+) -> Flask:
     """Build the Flask application."""
     app = Flask(__name__)
     app.json.sort_keys = False  # type: ignore[attr-defined]
@@ -237,6 +245,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
                 "max_size": config.max_size,
                 "retention_days": config.retention_days,
                 "max_messages": config.max_messages,
+                "reply_available": reply_mod.unavailable_reason(config) is None,
             }
         )
 
@@ -298,21 +307,18 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             ]
         )
 
-    def list_view(box: str):
-        box = box.lower()
-        try:
-            since = parse_since(request.args["since"]) if "since" in request.args else None
-            since_id = request.args.get("since_id", type=int)
-            limit = request.args.get("limit", type=int)
-        except ValueError as exc:
-            return _error(400, str(exc))
+    def select_messages(box: str) -> list[StoredMessage]:
+        """The messages of ``box`` matching the filters of the query string (list view)."""
+        since = parse_since(request.args["since"]) if "since" in request.args else None
+        since_id = request.args.get("since_id", type=int)
+        limit = request.args.get("limit", type=int)
         order = request.args.get("order", "desc").lower()
         if order not in ("asc", "desc"):
-            return _error(400, "order must be 'asc' or 'desc'")
+            raise ValueError("order must be 'asc' or 'desc'")
         kind = request.args.get("kind")
         if kind not in (None, "message", "rejected"):
-            return _error(400, "kind must be 'message' or 'rejected'")
-        messages = storage.list_messages(
+            raise ValueError("kind must be 'message' or 'rejected'")
+        return storage.list_messages(
             box,
             text=request.args.get("q"),
             sender=request.args.get("from"),
@@ -324,6 +330,13 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             limit=limit,
             newest_first=order == "desc",
         )
+
+    def list_view(box: str):
+        box = box.lower()
+        try:
+            messages = select_messages(box)
+        except ValueError as exc:
+            return _error(400, str(exc))
         summaries = [summary_dict(m) for m in messages]
         if is_quality_box(box) or request.args.get("quality") in ("1", "true"):
             try:
@@ -394,6 +407,102 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
 
     attachment_view.methods = ["GET"]  # type: ignore[attr-defined]
     with_boxes("/id/<int:message_id>/attachment/<int:index>")(attachment_view)
+
+    # ------------------------------------------------------------------ PDF export
+
+    def pdf_ids() -> list[int]:
+        """``?ids=1,2,3`` (or repeated ``id=``), without duplicates, in the requested order."""
+        ids: list[int] = []
+        for value in [*request.args.getlist("ids"), *request.args.getlist("id")]:
+            for part in value.split(","):
+                if part.strip():
+                    try:
+                        number = int(part)
+                    except ValueError:
+                        raise ValueError(f"invalid message id: {part.strip()!r}") from None
+                    if number not in ids:
+                        ids.append(number)
+        return ids
+
+    def pdf_response(box: str, messages: list[StoredMessage]):
+        """One PDF with ``messages`` (full messages, raw content included)."""
+        if not pdfexport.available():
+            return _error(501, "the PDF export needs reportlab: pip install 'poubelmail[pdf]'")
+        if not messages:
+            return _error(404, f"no message to export in box {box!r}")
+        if len(messages) > MAX_PDF_MESSAGES:
+            return _error(
+                400, f"too many messages for one PDF ({len(messages)} > {MAX_PDF_MESSAGES})"
+            )
+        try:
+            sections = pdfexport.parse_sections(request.args.get("sections"))
+            raw_limit = _int_arg("raw_limit", pdfexport.DEFAULT_RAW_LIMIT)
+            if raw_limit is None or raw_limit < 0:
+                raise ValueError("raw_limit must be a positive integer (0: no limit)")
+            options = quality_options(box) if "quality" in sections else None
+        except ValueError as exc:
+            return _error(400, str(exc))
+        entries = []
+        for message in messages:
+            parsed = parse_message(message.raw) if message.kind == "message" else ParsedMessage()
+            quality = None
+            if options is not None and message.kind == "message":
+                quality = run_quality(message, options).to_dict(min_severity=options.min_severity)
+            entries.append(
+                pdfexport.PdfEntry(detail_dict(message, parsed), quality, parsed.attachments)
+            )
+        title = request.args.get("title", "").strip()
+        data = pdfexport.build_pdf(
+            entries, options=pdfexport.PdfOptions(sections, raw_limit, title)
+        )
+        if len(messages) == 1:
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "-", messages[0].subject).strip("-")[:60]
+            name = f"{box}-{messages[0].id}" + (f"-{stem}" if stem else "")
+        else:
+            name = f"{box}-{len(messages)}-messages"
+        disposition = "inline" if request.args.get("inline") in ("1", "true") else "attachment"
+        response = Response(data, mimetype="application/pdf")
+        response.headers.set("Content-Disposition", disposition, filename=f"{name}.pdf")
+        return response
+
+    def pdf_one_view(box: str, message_id: int):
+        """The PDF of one message."""
+        box = box.lower()
+        message = storage.get_message(box, message_id)
+        if message is None:
+            return _error(404, f"message {message_id} not found in box {box!r}")
+        return pdf_response(box, [message])
+
+    pdf_one_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/id/<int:message_id>/pdf")(pdf_one_view)
+
+    def pdf_many_view(box: str):
+        """One PDF with the messages ``?ids=1,2,3`` (in this order) or all those of the box.
+
+        Without ``ids`` the filters of the list view apply (``q``, ``from``, ``since``...).
+        """
+        box = box.lower()
+        try:
+            ids = pdf_ids()
+            if ids:
+                found = {i: storage.get_message(box, i) for i in ids}
+                missing = [i for i, m in found.items() if m is None]
+                if missing:
+                    ids_text = ", ".join(map(str, missing))
+                    return _error(404, f"message(s) {ids_text} not found in box {box!r}")
+                messages = [m for m in found.values() if m is not None]
+            else:
+                messages = [
+                    full
+                    for m in select_messages(box)
+                    if (full := storage.get_message(box, m.id)) is not None
+                ]
+        except ValueError as exc:
+            return _error(400, str(exc))
+        return pdf_response(box, messages)
+
+    pdf_many_view.methods = ["GET"]  # type: ignore[attr-defined]
+    with_boxes("/pdf")(pdf_many_view)
 
     def by_subject_view(box: str, subject: str):
         """The email whose subject equals ``subject`` (newest first, ``?index=`` to pick)."""
@@ -499,6 +608,7 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             "quality": QualitySettings.from_dict(user["quality"]).to_dict(),  # type: ignore[arg-type]
             "effective_sections": settings_for_box(str(user["name"]), user["quality"]).sections,  # type: ignore[arg-type]
             "origin": user["origin"],
+            "reply": bool(user.get("reply")),
             "special": "quality" if is_quality_box(str(user["name"])) else None,
         }
 
@@ -521,6 +631,21 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             merged = {k: v for k, v in merged.items() if k not in value or value[k] is not None}
         return QualitySettings.from_dict(merged, ensure_plugins()).to_dict()
 
+    def parse_reply(value: Any) -> bool:
+        """Validate the ``reply`` option (PDF reply to the sender of each message)."""
+        if value is None:
+            return False
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text not in ("true", "false", "1", "0", "yes", "no", "on", "off", ""):
+                raise ValueError("'reply' must be true or false")
+            value = text in ("true", "1", "yes", "on")
+        if not isinstance(value, bool):
+            raise ValueError("'reply' must be true or false")
+        if value and (reason := reply_mod.unavailable_reason(config)):
+            raise ValueError(reason)
+        return value
+
     def save_user(name: str, body: dict[str, Any], *, partial: bool = False):
         """Create or update a user. ``partial``: keep what the body does not mention."""
         cleaned = clean_user_name(name)
@@ -540,11 +665,19 @@ def create_app(storage: Storage, config: ServerConfig, logs: LogBuffer | None = 
             if "quality" in body:
                 current = existing["quality"] if existing and partial else None
                 quality = parse_quality(body["quality"], current)  # type: ignore[arg-type]
+            reply = parse_reply(body["reply"]) if "reply" in body else None
         except ValueError as exc:
             return _error(400, str(exc))
-        created = storage.set_user(name, max_size, quality, origin=request_origin())
+        created = storage.set_user(name, max_size, quality, origin=request_origin(), reply=reply)
         saved = next(u for u in storage.list_users() if u["name"] == name)
         return jsonify({**user_dict(saved), "created": created}), (201 if created else 200)
+
+    @app.get("/api/replies")
+    def list_replies():
+        """The latest PDF replies (sent, skipped and failed ones), newest first."""
+        box = request.args.get("box", "").lower()
+        records = [r for r in (replies.history if replies else ()) if not box or r.box == box]
+        return jsonify([r.to_dict() for r in reversed(records)])
 
     @app.get("/api/users")
     def list_users():
@@ -650,10 +783,14 @@ class WebServer:
     """Run the Flask application in a background thread."""
 
     def __init__(
-        self, storage: Storage, config: ServerConfig, logs: LogBuffer | None = None
+        self,
+        storage: Storage,
+        config: ServerConfig,
+        logs: LogBuffer | None = None,
+        replies: reply_mod.ReplyService | None = None,
     ) -> None:
         self.config = config
-        self.app = create_app(storage, config, logs)
+        self.app = create_app(storage, config, logs, replies)
         self._server: BaseWSGIServer | None = None
         self._thread: threading.Thread | None = None
 

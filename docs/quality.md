@@ -1,5 +1,7 @@
 # Quality analysis: will my email end up in the spam folder?
 
+> The detailed reports can be downloaded in a PDF with the emails themselves: see [pdf.md](pdf.md).
+
 Send a message to the special mailbox **`quality`** (any domain: `quality@example.com`).
 poubelmail stores it as usual, then analyses it with a large set of checks and gives:
 
@@ -51,7 +53,7 @@ provider requirement), **minor** (weak signal), **info** (good to know).
 | content        | spelling and language (see below), malformed HTML, missing DOCTYPE/title, scripts/iframes/forms/`javascript:`/meta refresh/event handlers/external CSS/`<base>`, hidden text, image-only messages, images without alt, `data:` and relative image URLs, missing `cid:` parts, tracking pixels, link shorteners, IP and non-public hosts, `user@host` links, deceptive link text, punycode, spam wording, capitals, exclamation marks |
 | attachments    | executables (by extension and by `MZ` signature), double extensions, macro documents, HTML/SVG, archives, wrong content type, empty files, attachment-only messages |
 | size           | message size, HTML over 100 KB (Gmail clipping), per-provider limits |
-| authenticity   | *(experimental section)* fake-mail detection: brand impersonation, look-alike domains, phishing links and wording, forged sender addresses, phishing-kit attachments |
+| authenticity   | *(experimental section)* DKIM decryption (`dkim.decrypt`), fake-mail detection: brand impersonation, look-alike domains, phishing links and wording, forged sender addresses, phishing-kit attachments |
 | unsubscribe    | for bulk mail: `List-Unsubscribe`, RFC 8058 one-click (`List-Unsubscribe-Post`), https URL, DKIM coverage of those headers; `unsubscribe.link`: a real unsubscribe link in the body |
 
 poubelmail works **offline** by default: the DNS checks are skipped (and a single `info`
@@ -67,7 +69,7 @@ Every check belongs to one section:
 * **`external`**: what *another* server adds or publishes afterwards, which the sender cannot
   see in the message he wrote: the DKIM signature (`auth.dkim`, `auth.alignment`), the `Received`
   hop (`headers.transport`) and every DNS check (`dns.*`: SPF, DMARC, DKIM keys, MX, PTR).
-* **`experimental`**: heuristics that are not proven. Today: the fake-mail detector below.
+* **`experimental`**: heuristics and deep checks that are not proven. Today: the fake-mail detector and the DKIM decryption below.
 
 A check is declared in a section with `@check("my.check", category="x", section="external")`
 (default: `email`). `GET /api/quality/plugins` lists the section of every check, the sections
@@ -96,6 +98,42 @@ verdict lists the signs. Heuristics are not proof: expect false positives.
 The brands and their real domains are the `BRANDS` table of
 `poubelmail/quality/checks/experimental.py`; a plugin can extend it, or add its own
 `experimental` checks.
+
+### Experimental: DKIM decryption (`dkim.decrypt`)
+
+`auth.dkim` reads the signature header and compares the body hash. `dkim.decrypt` does what a
+receiving server does, with the public key from DNS:
+
+1. it rebuilds the signed data: the headers listed in `h=` (canonicalized `simple` or `relaxed`,
+   taken from the bottom up, repeated names consuming one instance each), then the
+   `DKIM-Signature` header with an empty `b=`, and hashes it (SHA-256 or SHA-1);
+2. it decodes `b=` and `bh=` and checks their sizes;
+3. it fetches `<selector>._domainkey.<domain>` (**needs DNS**: `?dns=1`) and checks the key record;
+4. it **decrypts** the signature with the public key (RSA: `signature^e mod n`, PKCS#1 v1.5
+   padding and `DigestInfo`; Ed25519: RFC 8032, in pure Python, no extra library) and compares
+   the hash found inside with the one it computed;
+5. with or without DNS, it checks that the signature **covers** what it should (the three
+   ubiquitous omissions - no over-signing, MIME headers, no timestamp - are only informative).
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `dkim.decrypt.verified` | info | the signature decrypts and its hash is the hash of the signed headers |
+| `dkim.decrypt.bad_signature` | critical | it does not: a signed header was modified after signing, another key signed, or the signer hashed other data (the detail says which) |
+| `dkim.decrypt.signature_size` | critical | the signature has not the size of the published key (rotated or wrong selector) |
+| `dkim.decrypt.undecodable` | critical | `b=` / `bh=` are not valid base64 or have the wrong size |
+| `dkim.decrypt.key_missing`, `key_revoked`, `key_invalid`, `key_lookup_failed` | critical / critical / critical / minor | no key, empty `p=`, key that cannot be read, DNS failure |
+| `dkim.decrypt.key_type_mismatch`, `hash_not_allowed`, `service_not_email`, `key_version`, `strict_identity` | critical / critical / critical / major / critical | the key record forbids this signature (`k=`, `h=`, `s=`, `v=`, `t=s`) |
+| `dkim.decrypt.key_unavailable` | info | no DNS: the signature was not decrypted |
+| `dkim.decrypt.identity_outside_domain` | critical | `i=` is not in `d=` |
+| `dkim.decrypt.not_oversigned` | info | From, To, Subject or Date signed once: a second copy can be added after signing (list them twice in `h=`) |
+| `dkim.decrypt.mime_unsigned` | info | `Content-Type` / `Content-Transfer-Encoding` not signed |
+| `dkim.decrypt.identity_headers_unsigned` | minor | `Reply-To`, `Sender`, `Cc`, `In-Reply-To` or `References` present but not signed |
+| `dkim.decrypt.unsubscribe_unsigned` | major | `List-Unsubscribe` / `List-Unsubscribe-Post` present but not signed (RFC 8058) |
+| `dkim.decrypt.no_timestamp` | info | no `t=` |
+
+The canonicalization and the RSA and Ed25519 verification are tested against messages signed by
+dkimpy (an independent implementation). The tests need `dkimpy`, `pynacl` and `cryptography`
+(in the `dev` extra); the check itself needs nothing but the optional dnspython for the key.
 
 ### Unsubscribe link in the body
 

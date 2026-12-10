@@ -66,6 +66,15 @@ class ServerConfig:
     quality_plugins: tuple[str, ...] = ()
     #: Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR) by default.
     quality_dns: bool = False
+    #: Outgoing mail of the ``reply`` option of the mailboxes: relay ``host[:port]`` (``None``:
+    #: direct delivery to the MX of the recipient, needs dnspython).
+    reply_relay: str | None = None
+    #: Sender address of the replies (default: ``poubelmail@<hostname>``).
+    reply_from: str | None = None
+    reply_user: str | None = None
+    reply_password: str | None = None
+    #: Encryption of the connection to the relay: ``none``, ``starttls`` or ``ssl``.
+    reply_security: str = "starttls"
     #: Languages of the spell check of the quality analysis (empty: the environment, then fr,en,de).
     spell_languages: tuple[str, ...] = ()
 

@@ -5,6 +5,7 @@ from poubelmail.quality.checks import (  # noqa: F401
     auth,
     auth_dns,
     content,
+    dkim_decrypt,
     experimental,
     headers,
     html,

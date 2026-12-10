@@ -55,6 +55,7 @@ from poubelmail.config import ServerConfig
 from poubelmail.mailparse import NULL_SENDER_BOX, box_name
 from poubelmail.quality import analyze
 from poubelmail.quality.special import is_quality_box, settings_for_box
+from poubelmail.reply import ReplyService
 from poubelmail.storage import STAGE_DATA, STAGE_DISCONNECT, STAGE_RCPT, Storage
 
 log = logging.getLogger("poubelmail.smtp")
@@ -136,10 +137,14 @@ def declared_size(mail_options: list[str]) -> int | None:
 class PoubelHandler:
     """aiosmtpd handler storing the accepted messages in a :class:`Storage`."""
 
-    def __init__(self, storage: Storage, config: ServerConfig) -> None:
+    def __init__(
+        self, storage: Storage, config: ServerConfig, replies: ReplyService | None = None
+    ) -> None:
         self.storage = storage
         self.config = config
         self.hostname = config.hostname or socket.getfqdn() or "localhost"
+        #: Sends the PDF replies of the mailboxes that have the ``reply`` option.
+        self.replies = replies or ReplyService(storage, config, self.hostname)
 
     # ---------------------------------------------------------------- limits
 
@@ -243,6 +248,8 @@ class PoubelHandler:
                 raw=header + content,
             )
             first_id = first_id or message_id
+            if self.storage.get_user_reply(box):
+                self.replies.submit(box, message_id)
             if not quality_note and is_quality_box(box):
                 quality_note = self._quality_note(
                     box, message_id, sender, envelope, header + content
@@ -494,9 +501,11 @@ class SmtpServer:
     not available, the main server still starts and a warning says what is disabled.
     """
 
-    def __init__(self, storage: Storage, config: ServerConfig) -> None:
+    def __init__(
+        self, storage: Storage, config: ServerConfig, replies: ReplyService | None = None
+    ) -> None:
         self.config = config
-        self.handler = PoubelHandler(storage, config)
+        self.handler = PoubelHandler(storage, config, replies)
         tls_context = None
         if config.tls_cert:
             tls_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -562,3 +571,4 @@ class SmtpServer:
             if name in self.failure_ports:
                 controller.stop(no_assert=True)
         self._controller.stop(no_assert=True)
+        self.handler.replies.stop()

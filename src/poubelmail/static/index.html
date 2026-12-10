@@ -43,6 +43,8 @@
   .item:hover { background: var(--bg); }
   .item.active { background: var(--accent-soft); }
   .item .row { display: flex; justify-content: space-between; gap: 8px; }
+  .item .sel { margin-right: 8px; flex: none; }
+  .toolbar.sub { font-size: 12px; align-items: center; color: var(--muted, #666); }
   .item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge { background: var(--accent-soft); color: var(--accent); border-radius: 10px;
            padding: 0 7px; font-size: 12px; }
@@ -172,6 +174,8 @@
     <form class="user-form" id="user-form" autocomplete="off">
       <label>Name (mailbox, without the domain)<input type="text" id="u-name" required></label>
       <label>Maximum message size (<code>200k</code>, <code>5M</code>, bytes…)<input type="text" id="u-size" placeholder="server default"></label>
+      <label class="inline" title="Every message received by this mailbox is answered, to its sender, with an email carrying the PDF of the message and of its quality reports (needs an outgoing relay on the server: --reply-relay)."><input type="checkbox" id="u-reply"> Reply: email the PDF of each received message to its sender</label>
+      <div class="meta" id="u-reply-note"></div>
       <fieldset><legend>Quality analysis</legend>
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
           <label>Mail type<select id="u-type"><option value="">auto</option><option>transactional</option><option>bulk</option></select></label>
@@ -209,7 +213,7 @@
 </dialog>
 <script>
 "use strict";
-const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [], qcard: "generic" };
+const state = { box: null, id: null, q: "", tab: "text", boxes: [], messages: [], qcard: "generic", selected: new Set() };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const api = async (path, opts = {}) => {
@@ -242,11 +246,15 @@ async function loadMessages() {
   const qs = state.q ? "?q=" + encodeURIComponent(state.q) : "";
   const data = await api(boxUrl(state.box) + qs);
   state.messages = data.messages;
+  const present = new Set(data.messages.map((m) => m.id));
+  state.selected = new Set([...state.selected].filter((id) => present.has(id)));
   el.innerHTML = `<div class="toolbar"><input type="text" id="search" placeholder="search text…" value="${esc(state.q)}">
       <button class="danger" id="clear" title="Delete all messages of this mailbox">Clear</button></div>` +
+    (data.messages.length ? `<div class="toolbar sub"><label><input type="checkbox" id="selall"> select all</label>
+      <button id="pdf-sel" title="Download one PDF with the selected messages (all of them when none is selected)"></button></div>` : "") +
     (data.messages.map((m) =>
       `<div class="item ${m.id === state.id ? "active" : ""}" data-id="${m.id}">
-         <div class="row"><span class="name">${m.kind === "rejected" ? '<span class="tag-rejected">rejected</span>' : ""}${m.quality ? `<span class="grade grade-${m.quality.grade}" title="quality ${m.quality.score}/100 (worst provider: ${m.quality.lowest_score})">${m.quality.grade} ${m.quality.score}</span>` : ""}${esc(m.subject) || "(no subject)"}</span></div>
+         <div class="row"><input type="checkbox" class="sel" data-id="${m.id}" ${state.selected.has(m.id) ? "checked" : ""}><span class="name">${m.kind === "rejected" ? '<span class="tag-rejected">rejected</span>' : ""}${m.quality ? `<span class="grade grade-${m.quality.grade}" title="quality ${m.quality.score}/100 (worst provider: ${m.quality.lowest_score})">${m.quality.grade} ${m.quality.score}</span>` : ""}${esc(m.subject) || "(no subject)"}</span></div>
          <div class="meta">${esc(m.from || m.mail_from || "<>")}</div>
          <div class="meta">${fmtDate(m.received_at)}</div></div>`).join("")
     || '<div class="empty">No message.</div>');
@@ -258,6 +266,51 @@ async function loadMessages() {
     }
   };
   el.querySelectorAll(".item").forEach((n) => (n.onclick = () => selectMessage(Number(n.dataset.id))));
+  const refreshPdfButton = () => {
+    const n = state.selected.size;
+    const button = $("pdf-sel");
+    if (!button) return;
+    button.textContent = n ? `PDF (${n})` : "PDF (all)";
+    $("selall").checked = n > 0 && n === present.size;
+  };
+  el.querySelectorAll(".sel").forEach((c) => {
+    c.onclick = (e) => e.stopPropagation();
+    c.onchange = () => {
+      const id = Number(c.dataset.id);
+      if (c.checked) state.selected.add(id); else state.selected.delete(id);
+      refreshPdfButton();
+    };
+  });
+  if ($("selall")) {
+    $("selall").onchange = (e) => {
+      state.selected = e.target.checked ? new Set(data.messages.map((m) => m.id)) : new Set();
+      el.querySelectorAll(".sel").forEach((c) => (c.checked = e.target.checked));
+      refreshPdfButton();
+    };
+    $("pdf-sel").onclick = () => {
+      const chosen = data.messages.filter((m) => state.selected.has(m.id)).map((m) => m.id);
+      downloadPdf(chosen.length ? chosen : data.messages.map((m) => m.id));
+    };
+    refreshPdfButton();
+  }
+}
+
+// One PDF with headers, bodies, raw source, attachments and the quality reports of the messages.
+async function downloadPdf(ids) {
+  const status = $("status");
+  status.textContent = "building the PDF…";
+  try {
+    const r = await fetch(boxUrl(state.box) + "/pdf?ids=" + ids.join(","));
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const blob = await r.blob();
+    const name = ((r.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)/) || [])[1] || "messages.pdf";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    status.textContent = `PDF downloaded (${ids.length} message${ids.length > 1 ? "s" : ""})`;
+  } catch (e) { status.textContent = "PDF error: " + e.message; alert("PDF export failed: " + e.message); }
 }
 
 async function qualityHtml(base) {
@@ -305,16 +358,18 @@ async function loadDetail() {
       <div class="meta">${fmtDate(m.received_at)} · ${m.size} bytes · envelope: ${esc(m.mail_from || "<>")} → ${esc(m.rcpt_tos.join(", "))}</div>
       ${m.kind === "rejected" ? `<div class="meta"><span class="tag-rejected">rejected</span>${esc(m.smtp_reply)}</div>` : ""}
       <div style="margin-top:8px"><a href="${base}?format=raw" download="message-${m.id}.eml">Download .eml</a>
+      ${m.kind === "message" ? '· <button id="pdf-one" title="PDF with everything: headers, bodies, raw, attachments, quality reports">Download PDF</button>' : ""}
       · <button class="danger" id="del">Delete</button></div></div>
     <div class="tabs">${tabs.map((t) => `<div class="tab ${t === state.tab ? "active" : ""}" data-tab="${t}">${t}${t === "attachments" ? " (" + m.attachments.length + ")" : ""}</div>`).join("")}</div>
     <div class="body">${body}</div>`;
   if (state.tab === "html" && m.html) $("frame").srcdoc = m.html;
   el.querySelectorAll(".tab").forEach((n) => (n.onclick = () => { state.tab = n.dataset.tab; loadDetail(); }));
   el.querySelectorAll(".q-card").forEach((n) => (n.onclick = () => { state.qcard = n.dataset.card; loadDetail(); }));
+  if ($("pdf-one")) $("pdf-one").onclick = () => downloadPdf([m.id]);
   $("del").onclick = async () => { await api(base, { method: "DELETE" }); state.id = null; refresh(true); };
 }
 
-function selectBox(box) { state.box = box; state.id = null; state.q = ""; refresh(true); }
+function selectBox(box) { state.box = box; state.id = null; state.q = ""; state.selected = new Set(); refresh(true); }
 function selectMessage(id) { state.id = id; loadMessages(); loadDetail(); }
 
 async function refresh(full) {
@@ -388,6 +443,7 @@ function fillUserForm(user) {
   $("u-name").value = user ? user.name : "";
   $("u-name").readOnly = !!user;
   $("u-size").value = user ? user.max_size : "";
+  $("u-reply").checked = !!(user && user.reply);
   $("u-type").value = q.mail_type || "";
   $("u-minsev").value = q.min_severity || "";
   $("u-dns").value = q.dns === true ? "true" : q.dns === false ? "false" : "";
@@ -408,10 +464,15 @@ function fillUserForm(user) {
 
 async function loadUsers() {
   const users = await api("/api/users");
+  const health = await api("/health").catch(() => ({}));
+  $("u-reply").disabled = health.reply_available === false;
+  $("u-reply-note").textContent = health.reply_available === false
+    ? "Not available: the server needs reportlab (poubelmail[pdf]) and either --reply-relay or dnspython." : "";
   $("users-list").innerHTML = users.length
     ? '<table class="users">' + users.map((u) =>
         `<tr><td><strong>${esc(u.name)}</strong> ${u.special ? '<span class="pill on">quality</span>' : ""}
            <span class="pill off" title="${u.origin === "web" ? "Kept even when empty; its messages are purged like the others." : "Created through the API: removed once its mailbox has had messages and is empty."}">${esc(u.origin)}</span>
+           ${u.reply ? '<span class="pill on" title="Each received message is answered to its sender with a PDF.">reply</span>' : ""}
            <div class="meta">max ${esc(u.max_size)} bytes · created ${fmtDate(u.created_at)}</div></td>
          <td class="actions"><button data-act="edit" data-user="${esc(u.name)}">Edit</button>
          <button class="danger" data-act="del" data-user="${esc(u.name)}">Delete</button></td></tr>`).join("") + "</table>"
@@ -444,7 +505,7 @@ function userPayload() {
     dns: $("u-dns").value === "" ? null : $("u-dns").value === "true",
     providers: [...$("u-providers").querySelectorAll("input:checked")].map((i) => i.value),
   };
-  const body = { quality };
+  const body = { quality, reply: $("u-reply").checked };
   if ($("u-size").value.trim()) body.max_size = $("u-size").value.trim();
   return body;
 }

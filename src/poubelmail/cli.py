@@ -23,6 +23,7 @@ from poubelmail.config import (
 )
 from poubelmail.logbuffer import LogBuffer
 from poubelmail.quality import DnsPythonResolver, default_registry, ensure_plugins, spelling
+from poubelmail.reply import ReplyService, parse_relay
 from poubelmail.smtp import SmtpServer
 from poubelmail.storage import Storage
 from poubelmail.web import WebServer
@@ -98,8 +99,9 @@ class Server:
         )
         for username, password in config.auth_users.items():
             self.storage.set_auth(username, password)
-        self.smtp = SmtpServer(self.storage, config)
-        self.web = WebServer(self.storage, config, self.logs)
+        self.replies = ReplyService(self.storage, config)
+        self.smtp = SmtpServer(self.storage, config, self.replies)
+        self.web = WebServer(self.storage, config, self.logs, self.replies)
 
     def start(self) -> None:
         self._capture_logs()
@@ -271,6 +273,39 @@ class Server:
     "message is detected. The Docker image ships the dictionaries of its SPELL_LANGUAGES "
     "build argument.",
 )
+@click.option(
+    "--reply-relay",
+    envvar="POUBELMAIL_REPLY_RELAY",
+    show_envvar=True,
+    help="SMTP relay (host[:port]) that sends the PDF replies of the mailboxes with the "
+    "'reply' option. Default port: 587 (starttls), 465 (ssl) or 25 (none). Without a relay the "
+    "replies go straight to the MX of the sender (needs dnspython).",
+)
+@click.option(
+    "--reply-from",
+    envvar="POUBELMAIL_REPLY_FROM",
+    show_envvar=True,
+    help="Sender address of the PDF replies (default: poubelmail@<hostname>).",
+)
+@click.option(
+    "--reply-user",
+    envvar="POUBELMAIL_REPLY_USER",
+    help="Login of the relay (--reply-relay).",
+)
+@click.option(
+    "--reply-password",
+    envvar="POUBELMAIL_REPLY_PASSWORD",
+    help="Password of the relay (--reply-relay).",
+)
+@click.option(
+    "--reply-security",
+    type=click.Choice(["none", "starttls", "ssl"], case_sensitive=False),
+    default="starttls",
+    show_default=True,
+    envvar="POUBELMAIL_REPLY_SECURITY",
+    help="Encryption towards the relay: starttls (used when the relay offers it), ssl "
+    "(implicit TLS) or none.",
+)
 @click.version_option(__version__, prog_name="poubelmail")
 def cli(
     host,
@@ -290,6 +325,11 @@ def cli(
     quality_plugins,
     quality_dns,
     spell_languages,
+    reply_relay,
+    reply_from,
+    reply_user,
+    reply_password,
+    reply_security,
 ) -> None:
     """Run poubelmail: a local disposable mailbox server for testing email sending.
 
@@ -305,6 +345,8 @@ def cli(
     The quality mailbox analyses the message for deliverability (spam score out of 100,
     problems and recommendations per provider: gmail, icloud, outlook, yahoo...): see
     /api/boxes/quality/id/<id>/quality.
+    A mailbox with the 'reply' option answers each message it receives, to its sender, with
+    a PDF of the message (see --reply-relay).
     Two more ports simulate the failures that come before any recipient:
       SMTP port + 1   refuses the connection with 421 (SMTPConnectError)
       SMTP port + 2   refuses EHLO and HELO with 550 (SMTPHeloError)
@@ -331,11 +373,21 @@ def cli(
         quality_plugins=tuple(p for item in quality_plugins for p in item.split()),
         quality_dns=quality_dns,
         spell_languages=spelling.parse_languages(spell_languages),
+        reply_relay=reply_relay,
+        reply_from=reply_from,
+        reply_user=reply_user,
+        reply_password=reply_password,
+        reply_security=reply_security.lower(),
     )
     try:
         spelling.configure(config.spell_languages or None)
     except ValueError as exc:
         raise click.UsageError(f"--spell-languages: {exc}") from exc
+    if reply_relay:
+        try:
+            parse_relay(reply_relay, config.reply_security)
+        except ValueError as exc:
+            raise click.UsageError(f"--reply-relay: {exc}") from exc
     if auth_required and not auth_users:
         click.echo(
             "warning: --auth-required without --auth: create credentials with POST /api/auths",

@@ -8,6 +8,7 @@ from poubelmail.quality import (
     Finding,
     MailContext,
     Provider,
+    QualitySettings,
     Registry,
     Severity,
     analyze,
@@ -435,6 +436,9 @@ GOOD_DNS = {
 
 
 def dns_codes(resolver, raw=None, **kwargs):
+    # The DNS checks belong to the "external" section (the experimental DKIM decryption would
+    # rightly reject the fake signature of the test messages).
+    kwargs.setdefault("settings", QualitySettings(sections=("email", "external")))
     report = run(raw or clean_raw(), dns=resolver, **kwargs)
     assert report.dns_enabled
     return report, codes(report)

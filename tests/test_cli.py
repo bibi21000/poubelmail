@@ -228,6 +228,28 @@ class TestInProcess:
         assert "warning" not in result.output
         assert seen["auths"] == ["bob"]
 
+    def test_reply_options_are_applied(self, in_process_cli, tmp_path):
+        args = cli_args(
+            tmp_path,
+            "--reply-relay", "127.0.0.1:2525",
+            "--reply-security", "NONE",
+            "--reply-from", "me@poubelmail.test",
+        )  # fmt: skip
+        web_port = args[args.index("--web-port") + 1]
+        seen = {}
+
+        def check():
+            client = PoubelmailClient(f"http://127.0.0.1:{web_port}")
+            seen["health"] = client.health()
+            seen["user"] = client.create_user("alice", reply=True)
+            in_process_cli[signal.SIGTERM](signal.SIGTERM, None)
+
+        FakeStopEvent.callback = check
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        assert seen["health"]["reply_available"] is True
+        assert seen["user"]["reply"] is True
+
     def test_auth_required_without_credentials_warns(self, in_process_cli, tmp_path):
         result = CliRunner().invoke(cli, cli_args(tmp_path, "--auth-required"))
         assert result.exit_code == 0, result.output

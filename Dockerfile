@@ -11,8 +11,8 @@ FROM python:3.13-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-# "spelling" brings pyspellchecker (pure Python: no system library to install).
-RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server,spelling]"
+# "spelling" brings pyspellchecker and "pdf" reportlab (pure Python / wheels: no build tools).
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server,spelling,pdf]"
 # Fail the build if the web UI assets are missing from the wheel.
 RUN python -c "import glob, zipfile; w = zipfile.ZipFile(glob.glob('/wheels/poubelmail-*.whl')[0]).namelist(); \
 missing = [f for f in ('index.html', 'logo.png', 'favicon.ico', 'favicon.png', 'apple-touch-icon.png') \
@@ -30,8 +30,13 @@ RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin poub
     && mkdir /data \
     && chown poubelmail:poubelmail /data
 
+# DejaVu fonts: the PDF export prints accents, Greek and Cyrillic correctly with them.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --no-index --find-links /wheels "poubelmail[server,spelling]" \
+RUN pip install --no-cache-dir --no-index --find-links /wheels "poubelmail[server,spelling,pdf]" \
     && rm -rf /wheels
 # Keep only the dictionaries of SPELL_LANGUAGES (fails the build if one does not exist).
 RUN python -m poubelmail.quality.spelling "${SPELL_LANGUAGES}"

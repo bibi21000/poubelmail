@@ -36,12 +36,20 @@ quality-dns = [
 spelling = [
     "pyspellchecker>=0.8",
 ]
+# PDF export of messages and of their quality reports.
+pdf = [
+    "reportlab>=4.0",
+]
 dev = [
-    "poubelmail[server,quality-dns,spelling]",
+    "poubelmail[server,quality-dns,spelling,pdf]",
     "pytest>=8.0",
     "ruff>=0.6",
     "build>=1.2",
     "pytest-cov",
+    # independent DKIM signers, to test dkim.decrypt against something other than itself
+    "dkimpy>=1.1",
+    "pynacl>=1.5",
+    "cryptography>=42",
 ]
 
 [project.scripts]

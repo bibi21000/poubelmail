@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS users (
     created_at REAL NOT NULL,
     quality    TEXT NOT NULL DEFAULT '{}',
     origin     TEXT NOT NULL DEFAULT 'web',
-    had_messages INTEGER NOT NULL DEFAULT 0
+    had_messages INTEGER NOT NULL DEFAULT 0,
+    reply      INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS auths (
     username   TEXT PRIMARY KEY,
@@ -177,6 +178,7 @@ class Storage:
                 ("quality", "TEXT NOT NULL DEFAULT '{}'"),
                 ("origin", "TEXT NOT NULL DEFAULT 'web'"),  # old users are kept for good
                 ("had_messages", "INTEGER NOT NULL DEFAULT 0"),
+                ("reply", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if column not in columns:  # database created by an older version
                     self._conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
@@ -431,10 +433,12 @@ class Storage:
         quality: dict[str, Any] | None = None,
         *,
         origin: str = ORIGIN_API,
+        reply: bool | None = None,
     ) -> bool:
         """Create or update a user. Returns ``True`` when the user was created.
 
         ``quality`` replaces the stored quality settings; ``None`` keeps them unchanged.
+        ``reply`` turns the "PDF reply to the sender" option on or off; ``None`` keeps it.
         ``origin`` says who made the change: a user last written from the web UI
         (:data:`ORIGIN_WEB`) is kept for good; one last written through the API
         (:data:`ORIGIN_API`) is deleted once it has had messages and has none left.
@@ -459,6 +463,8 @@ class Storage:
                     "origin = excluded.origin",
                     (name, max_size, now, json.dumps(quality, sort_keys=True), origin),
                 )
+            if reply is not None:
+                self._conn.execute("UPDATE users SET reply = ? WHERE name = ?", (int(reply), name))
             self._conn.commit()
             self._prune_users()
         return exists is None
@@ -483,6 +489,12 @@ class Storage:
             row = self._conn.execute("SELECT quality FROM users WHERE name = ?", (name,)).fetchone()
         return json.loads(row["quality"]) if row else {}
 
+    def get_user_reply(self, name: str) -> bool:
+        """Whether the mailbox answers each message with a PDF (``False`` for unknown users)."""
+        with self._lock:
+            row = self._conn.execute("SELECT reply FROM users WHERE name = ?", (name,)).fetchone()
+        return bool(row["reply"]) if row else False
+
     def get_user_max_size(self, name: str) -> int | None:
         with self._lock:
             row = self._conn.execute(
@@ -493,12 +505,13 @@ class Storage:
     def list_users(self) -> list[dict[str, object]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT name, max_size, created_at, quality, origin FROM users ORDER BY name"
+                "SELECT name, max_size, created_at, quality, origin, reply FROM users ORDER BY name"
             ).fetchall()
         users: list[dict[str, object]] = []
         for row in rows:
             user = dict(row)
             user["quality"] = json.loads(user["quality"])  # type: ignore[arg-type]
+            user["reply"] = bool(user["reply"])
             users.append(user)
         return users
 

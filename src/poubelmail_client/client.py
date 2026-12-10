@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -432,6 +433,46 @@ class PoubelmailClient:
             "GET", f"{self._box_path(box)}/id/{int(message_id)}/attachment/{int(index)}"
         )
 
+    def get_pdf(
+        self,
+        box: str,
+        ids: int | Iterable[int | MessageSummary] | MessageSummary | None = None,
+        *,
+        sections: str | Iterable[str] | None = None,
+        raw_limit: int | None = None,
+        title: str | None = None,
+        provider: str | list[str] | None = None,
+        mail_type: str | None = None,
+        dns: bool | None = None,
+        min_severity: str | None = None,
+    ) -> bytes:
+        """Download one PDF with messages: headers, text, HTML, raw, attachments, quality reports.
+
+        ``ids`` is a message id, a message or a list of them (the PDF follows this order);
+        without ``ids`` every message of the mailbox is exported. ``sections`` restricts the
+        content (``headers``, ``text``, ``html``, ``attachments``, ``quality``, ``raw``).
+        Needs ``poubelmail[pdf]`` on the server.
+        """
+        if ids is None:
+            wanted: list[Any] = []
+        elif isinstance(ids, (int, MessageSummary)):
+            wanted = [ids]
+        else:
+            wanted = list(ids)
+        numbers = [i.id if isinstance(i, MessageSummary) else int(i) for i in wanted]
+        params = self._quality_params(provider, mail_type, dns, min_severity)
+        params.update(
+            {
+                "ids": ",".join(map(str, numbers)) or None,
+                "sections": sections
+                if sections is None or isinstance(sections, str)
+                else ",".join(sections),
+                "raw_limit": raw_limit,
+                "title": title,
+            }
+        )
+        return self._request("GET", f"{self._box_path(box)}/pdf", params=params)
+
     def delete_message(self, box: str, message_id: int) -> None:
         self._request("DELETE", f"{self._box_path(box)}/id/{int(message_id)}")
 
@@ -516,17 +557,21 @@ class PoubelmailClient:
         name: str,
         max_size: int | str | None = None,
         quality: dict[str, Any] | None = None,
+        reply: bool | None = None,
     ) -> dict[str, Any]:
         """Create (or update) a user with a maximum message size (``"200k"``, ``1048576``...).
 
         Without ``max_size`` the server default (100k) is used. ``quality`` holds the quality
-        settings (see :meth:`set_user_quality`).
+        settings (see :meth:`set_user_quality`). With ``reply=True`` every message the mailbox
+        receives is answered to its sender with a PDF of the message.
         """
         body: dict[str, Any] = {"name": name}
         if max_size is not None:
             body["max_size"] = max_size
         if quality is not None:
             body["quality"] = quality
+        if reply is not None:
+            body["reply"] = reply
         return self._json("POST", "/api/users", body=body)
 
     def user(self, name: str) -> dict[str, Any]:
@@ -538,6 +583,7 @@ class PoubelmailClient:
         name: str,
         max_size: int | str | None = None,
         quality: dict[str, Any] | None = None,
+        reply: bool | None = None,
     ) -> dict[str, Any]:
         """Change some options of an existing user; what is not given is left untouched."""
         body: dict[str, Any] = {}
@@ -545,7 +591,13 @@ class PoubelmailClient:
             body["max_size"] = max_size
         if quality is not None:
             body["quality"] = quality
+        if reply is not None:
+            body["reply"] = reply
         return self._json("PATCH", "/api/users/" + urllib.parse.quote(name, safe=""), body=body)
+
+    def replies(self, box: str | None = None) -> list[dict[str, Any]]:
+        """The latest PDF replies of the server (``status``: sent, skipped or failed)."""
+        return self._json("GET", "/api/replies", params={"box": box})
 
     def user_quality(self, name: str) -> dict[str, Any]:
         """The quality settings of a user."""
