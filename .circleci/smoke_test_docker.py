@@ -1,6 +1,6 @@
 """Smoke test of the Docker image started by the ``docker-image`` job.
 
-The container publishes the SMTP port (9025), the two failure ports (9026, 9027) and the web port
+The container publishes the SMTP ports (9025, 9026), the two failure ports (9027, 9028) and the web port
 (9080) on localhost. Standard library only: the CI machine does not install the project for this.
 """
 
@@ -32,22 +32,36 @@ def main() -> None:
     assert subjects == ["Smoke test"], subjects
     print("mail stored and readable through the API")
 
-    code = None
+    # 9026 refuse tout tant qu'aucun identifiant n'existe
     try:
         smtplib.SMTP(HOST, 9026, timeout=10)
-    except smtplib.SMTPConnectError as exc:
-        code = exc.smtp_code
-    assert code == 421, f"port 9026 should refuse the connection with 421, got {code}"
-    print("port 9026: SMTPConnectError, as expected")
+    except smtplib.SMTPConnectError as e:
+        assert e.smtp_code == 421
+    else:
+        raise SystemExit("9026 should refuse without credentials")
+
+    # après la création d'un identifiant, il s'ouvre et exige le login
+    client.set_auth("ci", "secret")          # ou PUT /api/auths/ci {"password": "secret"}
+    with smtplib.SMTP(HOST, 9026, timeout=10) as smtp:
+        smtp.login("ci", "secret")
+        smtp.send_message(msg)
 
     code = None
-    with smtplib.SMTP(HOST, 9027, timeout=10) as smtp:
+    try:
+        smtplib.SMTP(HOST, 9027, timeout=10)
+    except smtplib.SMTPConnectError as exc:
+        code = exc.smtp_code
+    assert code == 421, f"port 9027 should refuse the connection with 421, got {code}"
+    print("port 9027: SMTPConnectError, as expected")
+
+    code = None
+    with smtplib.SMTP(HOST, 9028, timeout=10) as smtp:
         try:
             smtp.ehlo_or_helo_if_needed()
         except smtplib.SMTPHeloError as exc:
             code = exc.smtp_code
-    assert code == 550, f"port 9027 should refuse EHLO and HELO with 550, got {code}"
-    print("port 9027: SMTPHeloError, as expected")
+    assert code == 550, f"port 9028 should refuse EHLO and HELO with 550, got {code}"
+    print("port 9028: SMTPHeloError, as expected")
 
     logs = api("/api/logs?level=warning")["entries"]
     assert any("simulated noconnect" in entry["message"] for entry in logs), logs
