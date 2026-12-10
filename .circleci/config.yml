@@ -148,7 +148,7 @@ jobs:
           command: |
             docker run -d --name poubelmail \
               -p 127.0.0.1:9025:9025 -p 127.0.0.1:9026:9026 -p 127.0.0.1:9027:9027 \
-              -p 127.0.0.1:9080:9080 poubelmail:ci
+              -p 127.0.0.1:9028:9028 -p 127.0.0.1:9080:9080 poubelmail:ci
             for _ in $(seq 1 30); do
               status=$(docker inspect --format '{{.State.Health.Status}}' poubelmail)
               [ "$status" = healthy ] && exit 0
