@@ -8,8 +8,8 @@ from collections.abc import Iterable
 
 from poubelmail.quality.context import MailContext
 from poubelmail.quality.dns import Resolver
-from poubelmail.quality.model import Finding, QualityReport, ScoreCard
-from poubelmail.quality.registry import Registry, default_registry, load_builtin_plugins
+from poubelmail.quality.model import CheckResult, Finding, QualityReport, ScoreCard, Severity
+from poubelmail.quality.registry import Check, Registry, default_registry, load_builtin_plugins
 from poubelmail.quality.settings import QualitySettings
 
 log = logging.getLogger("poubelmail.quality")
@@ -85,6 +85,7 @@ def analyze(
     for check in registry.checks.values():
         if not settings.check_enabled(check.id, check.section):
             report.checks_disabled.append(check.id)
+            report.checks.append(_result(check, "skipped"))
             continue
         report.checks_run += 1
         try:
@@ -92,9 +93,21 @@ def analyze(
         except Exception as exc:  # a broken check must never break the analysis
             log.warning("quality check %s failed: %r", check.id, exc)
             report.checks_failed[check.id] = repr(exc)
+            report.checks.append(_result(check, "error", error=repr(exc)))
             continue
-        generic.extend(
+        found = [
             f if f.category else dataclasses.replace(f, category=check.category) for f in found
+        ]
+        generic.extend(found)
+        kept = settings.apply(found)
+        worst = max((f.severity for f in kept), default=None)
+        report.checks.append(
+            _result(
+                check,
+                "fail" if worst is not None and worst >= Severity.MINOR else "success",
+                severity=worst,
+                codes=tuple(dict.fromkeys(f.code for f in kept)),
+            )
         )
     generic = settings.apply(generic)
     report.overall.findings = generic
@@ -119,3 +132,23 @@ def analyze(
         if any(registry.providers[name].matches(d) for d in ctx.recipient_domains)
     ]
     return report
+
+
+def _result(
+    check: Check,
+    status: str,
+    *,
+    severity: Severity | None = None,
+    codes: tuple[str, ...] = (),
+    error: str = "",
+) -> CheckResult:
+    return CheckResult(
+        id=check.id,
+        category=check.category,
+        section=check.section,
+        description=check.description,
+        status=status,
+        severity=severity,
+        codes=codes,
+        error=error,
+    )

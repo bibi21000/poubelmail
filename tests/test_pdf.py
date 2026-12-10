@@ -196,6 +196,7 @@ class TestBuild:
     def test_quality_failures_and_disabled_checks_are_listed(self):
         item = entry()
         assert item.quality is not None
+        item.quality.pop("checks")  # a report without the per-check results (older format)
         item.quality["checks_failed"] = {"x.y": "boom"}
         item.quality["checks_disabled"] = ["a.b", "c.d"]
         text = pdf_text(build_pdf([item]))
@@ -203,6 +204,52 @@ class TestBuild:
         assert "x.y: boom" in text
         assert "Checks not run" in text
         assert "a.b, c.d" in text
+
+    @needs_pdftotext
+    def test_every_check_is_listed_with_a_success_or_fail_marker(self):
+        item = entry()
+        assert item.quality is not None
+        checks = item.quality["checks"]
+        assert checks
+        checks[0].update(status="fail", passed=False, severity="major", codes=["x.bad"])
+        checks[1].update(status="error", passed=False, error="boom", codes=[])
+        checks[2].update(status="skipped", passed=False, codes=[])
+        text = pdf_text(build_pdf([item]))
+        assert "All the checks" in text
+        assert f"{len(checks)} checks" in text
+        for c in checks:
+            assert c["id"] in text
+        assert text.count("SUCCESS") >= 1
+        assert "FAIL" in text
+        assert "ERROR" in text
+        assert "SKIPPED" in text
+        assert "x.bad" in text
+        assert "boom" in text
+
+    def test_markers_fall_back_to_words_without_the_glyphs(self, monkeypatch):
+        builder = pdfexport._Builder(PdfOptions(), pdfexport._load_fonts(), 400)
+        assert "\u2713" in builder.tick("success") or "SUCCESS" in builder.tick("success")
+        monkeypatch.setattr(
+            builder, "clean", lambda text, font=None: str(text).replace("\u2717", "?")
+        )
+        marker = builder.tick("fail")
+        assert "FAIL" in marker
+        assert "\u2717" not in marker
+        assert "WEIRD" in builder.tick("weird")
+
+    @needs_pdftotext
+    def test_legacy_quality_reports_without_the_check_list(self):
+        for key, value, expected in (
+            ("checks_failed", {"x.y": "boom"}, "x.y: boom"),
+            ("checks_disabled", ["a.b"], "a.b"),
+        ):
+            item = entry()
+            assert item.quality is not None
+            item.quality.pop("checks")
+            item.quality["checks_failed"] = {}
+            item.quality["checks_disabled"] = []
+            item.quality[key] = value
+            assert expected in pdf_text(build_pdf([item]))
 
     @needs_pdftotext
     def test_clean_report_has_nothing_to_report(self):

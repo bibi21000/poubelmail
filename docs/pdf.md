@@ -12,7 +12,11 @@ poubelmail knows about each message:
   and of text files (the first 32 KB);
 - **Quality report**: the generic report and one detailed report per provider (score, grade,
   findings with their details and recommendations, provider guidelines), computed with the
-  settings of the mailbox exactly like the `/quality` endpoint;
+  settings of the mailbox exactly like the `/quality` endpoint. It ends with the complete list
+  of the checks, each with a marker: ✓ SUCCESS, ✗ FAIL, ✗ ERROR (the check crashed) or
+  SKIPPED (disabled by the settings or by the section of the mailbox), with the codes of its
+  findings. A check fails when it reports at least one `minor` or worse finding; `info`
+  remarks count as success. Fonts without the ✓ / ✗ glyphs show the words only;
 - **Raw message**: the RFC 5322 source, cut after 256 KB (`raw_limit`); the `.eml` download
   always has the full message.
 

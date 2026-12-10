@@ -291,6 +291,37 @@ client.set_user_quality("quality-gmail", {"severity_overrides": {"auth.dkim.*": 
 
 Reports list the checks skipped for the user in `checks_disabled`.
 
+### ARC: forwarded mail (`arc.chain`, `arc.forwarding`)
+
+Apple asks for ARC headers on forwarded mail
+([Postmaster information for iCloud Mail](https://support.apple.com/102322)); both checks are
+in the `external` section (they read what forwarding servers add).
+
+- `arc.chain` reads the `ARC-Authentication-Results`, `ARC-Message-Signature` and `ARC-Seal`
+  headers (RFC 8617). Always: complete sets numbered `i=1..N` without gap (max 50), no
+  duplicate (`arc.chain.incomplete`, `.duplicate`, `.gap`, `.invalid_instance`: critical),
+  the required tags and the allowed algorithms (`rsa-sha256`, `ed25519-sha256`), the `cv=`
+  chain status (`none` for the first hop, `pass` or `fail` after; `arc.chain.failed` is critical:
+  a hop already found the chain broken), what the message signature covers (From, no ARC
+  header) and the body hash of the last hop (`arc.chain.body_hash_mismatch`). With DNS it
+  **decrypts** the last `ARC-Message-Signature` and every `ARC-Seal` with the public key of
+  their domain, using the same cryptography as `dkim.decrypt`: `arc.chain.bad_signature`
+  (critical), `.key_missing` (major), `.key_lookup_failed` (minor), `.key_invalid` (critical),
+  or `arc.chain.verified` (info) with the domains of the hops.
+- `arc.forwarding` reports `arc.forwarded.no_arc` (minor) for a message with `Resent-*` or
+  `X-Forwarded-*` headers and no ARC seal. The iCloud provider makes it major, and critical for
+  bulk mail (forwarding with ARC is one of the prerequisites of the Apple page).
+
+### Result of every check
+
+Besides the findings, a report lists **every registered check** in `checks`, with a
+`status`: `success` (no finding, or only `info` ones), `fail` (at least one `minor` or worse
+finding, after the ignored codes and severity overrides of the user), `error` (the check
+crashed, see `error`) or `skipped` (disabled by the settings or by the section). Each entry
+has `id`, `category`, `section`, `description`, `passed`, the highest `severity` and the
+`codes` of its findings; `checks_summary` counts the statuses. The PDF export prints this
+list with a ✓ / ✗ marker.
+
 ### Lifetime of a user
 
 A mailbox created by an incoming mail has no user record and disappears when it is empty. A user

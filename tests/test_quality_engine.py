@@ -619,3 +619,63 @@ def test_dnspython_missing_gives_a_clear_error(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", fake)
     with pytest.raises(RuntimeError, match="quality-dns"):
         DnsPythonResolver()
+
+
+class TestCheckResults:
+    """``report.checks``: the outcome of every registered check."""
+
+    @staticmethod
+    def registry(**funcs):
+        from poubelmail.quality import Check
+
+        reg = Registry()
+        for check_id, func in funcs.items():
+            reg.add_check(Check(check_id, "test", f"desc of {check_id}", func))
+        return reg
+
+    def test_every_registered_check_has_a_result(self):
+        report = analyze(clean_raw(), mail_from=f"a@{DOMAIN}", now=NOW)
+        assert [c.id for c in report.checks] == list(default_registry.checks)
+        assert {c.status for c in report.checks} <= {"success", "fail", "skipped"}
+
+    def test_fail_means_a_minor_or_worse_finding(self):
+        reg = self.registry(
+            t_info=lambda ctx: [finding(Severity.INFO, "t.i")],
+            t_minor=lambda ctx: [finding(Severity.MINOR, "t.m")],
+            t_none=lambda ctx: [],
+        )
+        report = analyze(clean_raw(), registry=reg, providers=[])
+        by_id = {c.id: c for c in report.checks}
+        assert by_id["t_info"].status == "success"
+        assert by_id["t_info"].codes == ("t.i",)
+        assert by_id["t_minor"].status == "fail"
+        assert by_id["t_minor"].severity is Severity.MINOR
+        assert by_id["t_none"].passed
+        assert report.to_dict()["checks_summary"] == {
+            "success": 2,
+            "fail": 1,
+            "error": 0,
+            "skipped": 0,
+        }
+
+    def test_crashed_and_disabled_checks(self):
+        def boom(ctx):
+            raise RuntimeError("nope")
+
+        reg = self.registry(t_boom=boom, t_off=lambda ctx: [finding(Severity.MINOR, "t.m")])
+        settings = QualitySettings(disabled_checks=["t_off"])
+        report = analyze(clean_raw(), registry=reg, providers=[], settings=settings)
+        by_id = {c.id: c for c in report.checks}
+        assert by_id["t_boom"].status == "error"
+        assert "nope" in by_id["t_boom"].error
+        assert by_id["t_off"].status == "skipped"
+        assert by_id["t_off"].to_dict()["passed"] is False
+
+    def test_settings_are_applied_to_the_status(self):
+        reg = self.registry(
+            t_a=lambda ctx: [finding(Severity.MINOR, "t.m")],
+            t_b=lambda ctx: [finding(Severity.MINOR, "t.n")],
+        )
+        settings = QualitySettings(ignored_codes=["t.m"], severity_overrides={"t.n": Severity.INFO})
+        report = analyze(clean_raw(), registry=reg, providers=[], settings=settings)
+        assert [c.status for c in report.checks] == ["success", "success"]

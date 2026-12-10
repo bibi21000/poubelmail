@@ -10,6 +10,7 @@ from poubelmail.quality.context import MailContext
 from poubelmail.quality.dns import DnsLookupError, DnsPythonResolver, Resolver
 from poubelmail.quality.engine import UnknownProviderError, analyze, ensure_plugins
 from poubelmail.quality.model import (
+    CheckResult,
     Finding,
     QualityReport,
     Recommendation,
@@ -32,6 +33,7 @@ from poubelmail.quality.settings import QualitySettings
 __all__ = [
     "SECTIONS",
     "Check",
+    "CheckResult",
     "DnsLookupError",
     "DnsPythonResolver",
     "Finding",

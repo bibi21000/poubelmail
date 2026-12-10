@@ -199,6 +199,43 @@ class ScoreCard:
         }
 
 
+@dataclass(frozen=True)
+class CheckResult:
+    """The outcome of one check, for the full list of checks of a report.
+
+    ``status`` is ``"success"`` (no finding, or only ``info`` ones), ``"fail"`` (at least one
+    ``minor`` or worse finding), ``"error"`` (the check crashed) or ``"skipped"`` (disabled by
+    the settings or by the section). The findings are the ones left after the settings applied.
+    """
+
+    id: str
+    category: str
+    section: str
+    description: str
+    status: str
+    #: Highest severity among the findings of the check (``None`` without any).
+    severity: Severity | None = None
+    codes: tuple[str, ...] = ()
+    error: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return self.status == "success"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "category": self.category,
+            "section": self.section,
+            "description": self.description,
+            "status": self.status,
+            "passed": self.passed,
+            "severity": self.severity.label if self.severity is not None else None,
+            "codes": list(self.codes),
+            "error": self.error,
+        }
+
+
 @dataclass
 class QualityReport:
     """The result of :func:`poubelmail.quality.analyze`."""
@@ -216,6 +253,8 @@ class QualityReport:
     #: ``code -> error`` of the checks that crashed (the report is still produced).
     checks_failed: dict[str, str] = field(default_factory=dict)
     checks_disabled: list[str] = field(default_factory=list)
+    #: The outcome of every registered check, in registration order (skipped ones included).
+    checks: list[CheckResult] = field(default_factory=list)
 
     @property
     def score(self) -> int:
@@ -267,6 +306,11 @@ class QualityReport:
                 "checks_run": self.checks_run,
                 "checks_failed": self.checks_failed,
                 "checks_disabled": self.checks_disabled,
+                "checks": [c.to_dict() for c in self.checks],
+                "checks_summary": {
+                    status: sum(1 for c in self.checks if c.status == status)
+                    for status in ("success", "fail", "error", "skipped")
+                },
             }
         )
         return data

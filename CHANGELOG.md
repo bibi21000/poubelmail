@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Removed
 
 
+## [0.8.0] - 2026/12/10
+
+### Added
+
+- Add other users for testing mail quality
+- Print PDF
+- Reply with PDF resport
+
+### Changed
+
+- Update coverage
+
+
 ## [0.7.0] - 2026/12/04
 
 ### Added

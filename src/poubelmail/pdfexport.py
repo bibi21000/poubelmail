@@ -77,6 +77,12 @@ SEVERITY_COLORS = {
     "minor": "#b7791f",
     "info": "#5b6b7f",
 }
+CHECK_MARKS = {
+    "success": ("\u2713", "SUCCESS", "#2b8a3e"),
+    "fail": ("\u2717", "FAIL", "#c92a2a"),
+    "error": ("\u2717", "ERROR", "#a61e4d"),
+    "skipped": ("-", "SKIPPED", "#6b7280"),
+}
 GRADE_COLORS = {
     "A": "#2b8a3e",
     "B": "#5c940d",
@@ -700,6 +706,9 @@ class _Builder:
         ]
         for title, card in cards:
             story += self.score_card(title, card)
+        if q.get("checks"):
+            story += self.checks_table(q["checks"], q.get("checks_summary") or {})
+            return story
         failed = q.get("checks_failed") or {}
         if failed:
             story.append(self.para("Checks that failed", s.h3))
@@ -707,6 +716,85 @@ class _Builder:
         if q.get("checks_disabled"):
             story.append(self.para("Checks not run (disabled by the settings)", s.h3))
             story.append(self.para(", ".join(q["checks_disabled"]), s.small))
+        return story
+
+    def tick(self, status: str) -> str:
+        """The marker of a check result: a tick or a cross when the font has it, plus a word."""
+        glyph, word, color = CHECK_MARKS.get(status, ("?", status.upper(), "#374151"))
+        if self.clean(glyph, self.fonts.bold) != glyph:
+            glyph = ""
+        return self.badge(f"{glyph} {word}".strip(), color)
+
+    def checks_table(self, checks: list[dict[str, Any]], summary: dict[str, int]) -> list[Any]:
+        """The complete list of the checks, each with a success / fail marker."""
+        s = self.styles
+        counts = ", ".join(
+            f"{summary.get(status, 0)} {word}"
+            for status, word in (
+                ("success", "success"),
+                ("fail", "fail"),
+                ("error", "error"),
+                ("skipped", "skipped"),
+            )
+        )
+        story: list[Any] = [
+            self.para("All the checks", s.h3),
+            self.para(
+                f"{len(checks)} checks: {counts}. A check fails when it reports at least one "
+                "minor or worse finding; info remarks count as success. Skipped checks are "
+                "disabled by the settings or by the section of the mailbox.",
+                s.small,
+            ),
+        ]
+        rows: list[list[Any]] = [
+            [
+                self.para("Result", s.cell_bold),
+                self.para("Check", s.cell_bold),
+                self.para("Findings", s.cell_bold),
+            ]
+        ]
+        for c in checks:
+            title = (
+                f"<b>{_escape(self.clean(c['id'], self.fonts.bold))}</b> "
+                f'<font size="7" color="#6b7280">{_escape(self.clean(c["section"]))} · '
+                f"{_escape(self.clean(c['category']))}</font><br/>"
+                f"{_escape(self.clean(c['description']))}"
+            )
+            if c.get("error"):
+                title += f'<br/><font color="#a61e4d">{_escape(self.clean(c["error"]))}</font>'
+            codes = c.get("codes") or []
+            if codes:
+                color = SEVERITY_COLORS.get(c.get("severity") or "info", "#374151")
+                found = (
+                    f'<font size="7" color="{color}">{_escape(self.clean(", ".join(codes)))}</font>'
+                )
+            else:
+                found = ""
+            rows.append(
+                [
+                    self.markup(self.tick(c["status"]), s.cell),
+                    self.markup(title, s.cell),
+                    self.markup(found, s.cell),
+                ]
+            )
+        table = Table(
+            rows, colWidths=[27 * mm, self.width - 27 * mm - 52 * mm, 52 * mm], repeatRows=1
+        )
+        style = [
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f3f4f6")),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor("#e5e7eb")),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ]
+        for i, c in enumerate(checks, start=1):
+            if c["status"] in ("fail", "error"):
+                style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#fff5f5")))
+            elif c["status"] == "skipped":
+                style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#f9fafb")))
+        table.setStyle(TableStyle(style))
+        story.append(table)
         return story
 
     def score_card(self, title: str, card: dict[str, Any]) -> list[Any]:
