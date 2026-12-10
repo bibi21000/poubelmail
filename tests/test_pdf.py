@@ -586,3 +586,52 @@ class TestEdges:
 
     def test_empty_ids_in_the_list_are_ignored(self, http, stored):
         assert http.get("/api/boxes/alice/pdf?ids=1,,2,").status_code == 200
+
+
+class TestWithoutOptionalDependencies:
+    """The base install (no extras) must import and run: reportlab and the like are optional."""
+
+    SCRIPT = """
+import importlib, pkgutil, sys
+
+BLOCKED = ("reportlab", "spellchecker", "dns", "dkim", "nacl", "cryptography", "authres")
+
+
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError("blocked " + name)
+
+
+sys.meta_path.insert(0, Block())
+import poubelmail, poubelmail_client
+
+for package in (poubelmail, poubelmail_client):
+    for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+        if not module.name.endswith("pytest_plugin"):
+            importlib.import_module(module.name)
+
+from poubelmail import pdfexport
+from poubelmail.quality import analyze
+
+assert not pdfexport.available()
+try:
+    pdfexport.build_pdf([])
+except pdfexport.PdfUnavailableError:
+    pass
+else:
+    raise SystemExit("build_pdf must refuse without reportlab")
+raw = b"From: a@example.com\\r\\nSubject: x\\r\\n\\r\\nHello\\r\\n"
+report = analyze(raw, mail_from="a@example.com")
+print("ok", report.checks_run)
+"""
+
+    def test_imports_and_analysis_work_without_extras(self):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", self.SCRIPT], capture_output=True, text=True, timeout=120
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith("ok")

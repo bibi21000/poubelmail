@@ -48,6 +48,10 @@ try:  # pragma: no cover - exercised through available()
     _HAS_REPORTLAB = True
 except ImportError:  # pragma: no cover
     _HAS_REPORTLAB = False
+    # The module must stay importable without reportlab (it is imported by the server and by
+    # the reply service): the classes below only need a base class, nothing is drawn.
+    BaseDocTemplate = Flowable = object  # type: ignore[assignment,misc]
+    mm = 1.0
 
 #: Parts of a message that can be put in the PDF (the summary of each message is always there).
 SECTIONS = ("headers", "text", "html", "attachments", "quality", "raw")
