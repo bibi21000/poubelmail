@@ -241,7 +241,7 @@ def create_app(
                 "version": __version__,
                 "messages": storage.count(),
                 "smtp_port": config.smtp_port,
-                "auth_required": config.auth_required,
+                "auth_port": config.auth_port,
                 "max_size": config.max_size,
                 "retention_days": config.retention_days,
                 "max_messages": config.max_messages,
@@ -745,7 +745,8 @@ def create_app(
     def list_auths():
         return jsonify(
             {
-                "auth_required": config.auth_required,
+                "auth_port": config.auth_port,
+                "auth_defined": bool(storage.list_auths()),
                 "auths": [
                     {"username": a["username"], "created_at": iso(a["created_at"])}  # type: ignore[arg-type]
                     for a in storage.list_auths()

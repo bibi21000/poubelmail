@@ -294,7 +294,8 @@ class TestAuths:
         data = http.get("/api/auths").get_json()
         assert [a["username"] for a in data["auths"]] == ["u"]
         assert "password" not in str(data)
-        assert data["auth_required"] is False
+        assert data["auth_port"] > 0
+        assert data["auth_defined"] is True
         assert http.put("/api/auths/v", json={"password": "p"}).status_code == 201
         assert http.delete("/api/auths/u").status_code == 200
         assert http.delete("/api/auths/u").status_code == 404

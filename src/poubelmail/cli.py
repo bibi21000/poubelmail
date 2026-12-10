@@ -206,7 +206,9 @@ class Server:
     default=False,
     show_default=True,
     envvar="POUBELMAIL_AUTH_REQUIRED",
-    help="Require SMTP authentication (AUTH PLAIN/LOGIN).",
+    hidden=True,
+    help="Obsolete and ignored: the main SMTP port never requires authentication; "
+    "SMTP port + 1 always does.",
 )
 @click.option(
     "--auth",
@@ -215,7 +217,8 @@ class Server:
     type=AUTH,
     envvar="POUBELMAIL_AUTH",
     show_envvar=True,
-    help="SMTP credentials as user:password (repeatable; in the env var, space separated).",
+    help="Credentials of the authenticated SMTP port (SMTP port + 1) as user:password "
+    "(repeatable; in the env var, space separated). More can be created with /api/auths.",
 )
 @click.option(
     "--tls-cert",
@@ -347,9 +350,12 @@ def cli(
     /api/boxes/quality/id/<id>/quality.
     A mailbox with the 'reply' option answers each message it receives, to its sender, with
     a PDF of the message (see --reply-relay).
+    SMTP port + 1 is a second server that requires authentication (AUTH PLAIN/LOGIN) with the
+    credentials of --auth and /api/auths; it refuses every connection while none is defined.
+    The main SMTP port never requires authentication.
     Two more ports simulate the failures that come before any recipient:
-      SMTP port + 1   refuses the connection with 421 (SMTPConnectError)
-      SMTP port + 2   refuses EHLO and HELO with 550 (SMTPHeloError)
+      SMTP port + 2   refuses the connection with 421 (SMTPConnectError)
+      SMTP port + 3   refuses EHLO and HELO with 550 (SMTPHeloError)
     The envelope of a rejected message is stored in the sender's mailbox.
     Invalid addresses (such as <alice> or <a..b@x.org>) are refused with 501.
     """
@@ -365,7 +371,6 @@ def cli(
         max_messages=max_messages,
         max_size=max_size,
         hostname=hostname,
-        auth_required=auth_required,
         auth_users=dict(auth_users),
         log_buffer=log_buffer,
         tls_cert=tls_cert,
@@ -388,9 +393,10 @@ def cli(
             parse_relay(reply_relay, config.reply_security)
         except ValueError as exc:
             raise click.UsageError(f"--reply-relay: {exc}") from exc
-    if auth_required and not auth_users:
+    if auth_required:
         click.echo(
-            "warning: --auth-required without --auth: create credentials with POST /api/auths",
+            "warning: --auth-required is obsolete and ignored: the main SMTP port never requires "
+            f"authentication, port {config.auth_port} always does",
             err=True,
         )
 
@@ -405,7 +411,8 @@ def cli(
     failures = ", ".join(f"{name} {port}" for name, port in server.smtp.failure_ports.items())
     click.echo(
         f"poubelmail {__version__}: SMTP {host}:{smtp_port} | "
-        f"web http://{host}:{web_port} | db {db_path}"
+        + (f"SMTP auth {host}:{config.auth_port} | " if server.smtp.auth_running else "")
+        + f"web http://{host}:{web_port} | db {db_path}"
         + (f" | failure ports: {failures}" if failures else "")
     )
     try:

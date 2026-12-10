@@ -40,14 +40,19 @@ class PoubelmailServerInfo:
     client: PoubelmailClient
 
     @property
+    def auth_port(self) -> int:
+        """SMTP port that requires authentication (``/api/auths`` credentials)."""
+        return self.smtp_port + 1
+
+    @property
     def noconnect_port(self) -> int:
         """SMTP port whose connections are refused in the greeting (``SMTPConnectError``)."""
-        return self.smtp_port + 1
+        return self.smtp_port + 2
 
     @property
     def heloerror_port(self) -> int:
         """SMTP port whose ``EHLO`` / ``HELO`` are refused (``SMTPHeloError``)."""
-        return self.smtp_port + 2
+        return self.smtp_port + 3
 
     def smtp_connect(self):
         """Return a connected :class:`smtplib.SMTP` (the caller closes it)."""
@@ -63,20 +68,20 @@ def _free_port() -> int:
 
 
 def _free_smtp_port() -> int:
-    """A free port whose two successors are free too (the failure listeners use them)."""
+    """A free port whose three successors are free too (the auth and failure listeners)."""
     for _ in range(50):
         base = _free_port()
         if base > 65000:
             continue
         with contextlib.ExitStack() as stack:
             try:
-                for port in (base + 1, base + 2):
+                for port in (base + 1, base + 2, base + 3):
                     sock = stack.enter_context(socket.socket())
                     sock.bind(("127.0.0.1", port))
             except OSError:
                 continue
         return base
-    raise RuntimeError("cannot find three consecutive free ports")
+    raise RuntimeError("cannot find four consecutive free ports")
 
 
 @pytest.fixture(scope="session")

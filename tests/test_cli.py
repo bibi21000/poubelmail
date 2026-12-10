@@ -33,7 +33,6 @@ def test_help_documents_every_option():
         "--max-messages",
         "--max-size",
         "--hostname",
-        "--auth-required",
         "--auth",
         "--tls-cert",
         "--tls-key",
@@ -145,7 +144,7 @@ def test_run_as_a_process_and_stop_with_sigterm(tmp_path):
         assert sorted(a["username"] for a in client.auths()) == ["bob", "eve"]
         assert any("listening" in e.message for e in client.logs(level="info"))
         assert client.health()["status"] == "ok"
-        with smtplib.SMTP("127.0.0.1", smtp_port) as smtp:
+        with smtplib.SMTP("127.0.0.1", smtp_port + 1) as smtp:  # the authenticated port
             smtp.login("bob", "secret")
             smtp.send_message(make_message(subject="from the CLI"))
         (message,) = client.wait_for_messages("alice", subject="from the CLI", timeout=3)
@@ -250,10 +249,19 @@ class TestInProcess:
         assert seen["health"]["reply_available"] is True
         assert seen["user"]["reply"] is True
 
-    def test_auth_required_without_credentials_warns(self, in_process_cli, tmp_path):
+    def test_the_obsolete_auth_required_option_is_ignored_with_a_warning(
+        self, in_process_cli, tmp_path
+    ):
         result = CliRunner().invoke(cli, cli_args(tmp_path, "--auth-required"))
         assert result.exit_code == 0, result.output
-        assert "--auth-required without --auth" in result.output
+        assert "--auth-required is obsolete" in result.output
+        assert "SMTP auth" in result.output
+
+    def test_the_banner_shows_the_authenticated_port(self, in_process_cli, tmp_path):
+        result = CliRunner().invoke(cli, cli_args(tmp_path))
+        assert result.exit_code == 0, result.output
+        assert "SMTP auth 127.0.0.1:" in result.output
+        assert "--auth-required" not in CliRunner().invoke(cli, ["--help"]).output
 
 
 class TestParamTypes:

@@ -18,12 +18,16 @@ Mailboxes that make the *connection or the transaction* fail, to test how a clie
   ``dataerror451`` -> ``451``): ``smtplib.SMTPDataError``
 
 The failures of the greeting and of ``EHLO`` happen before the client names any recipient, so
-they have their own listeners, on the SMTP port + 1 and + 2:
+they have their own listeners, on the SMTP port + 2 and + 3:
 
-* port + 1 (``noconnect``): ``421`` instead of the ``220`` greeting, then the connection is
+* port + 2 (``noconnect``): ``421`` instead of the ``220`` greeting, then the connection is
   closed: ``smtplib.SMTPConnectError``
-* port + 2 (``heloerror``): the greeting is fine, ``EHLO`` and ``HELO`` are refused with
+* port + 3 (``heloerror``): the greeting is fine, ``EHLO`` and ``HELO`` are refused with
   ``550``: ``smtplib.SMTPHeloError``
+
+The main SMTP port never asks for authentication. The SMTP port + 1 is the same server with a
+mandatory ``AUTH`` (``PLAIN`` or ``LOGIN``) checked against the credentials of ``--auth`` and
+``/api/auths``; while no credential exists it refuses every connection with ``421``.
 
 Every rejected recipient is recorded as an envelope in the *sender's* mailbox, so the
 rejection can be checked through the API, and every simulated failure is written to the logs.
@@ -89,6 +93,8 @@ DEFAULT_DATAERROR_CODE = 554
 #: Replies of the ``noconnect`` and ``heloerror`` listeners.
 NOCONNECT_REPLY = "421 4.3.2 Service not available (simulated noconnect)"
 HELOERROR_REPLY = "550 5.7.1 Helo command rejected (simulated heloerror)"
+#: Reply of the authenticated listener while no credential is defined.
+NOAUTH_REPLY = "421 4.3.2 No SMTP credential is defined: connection refused"
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,10 @@ class PoubelHandler:
         return max(limits)
 
     # ---------------------------------------------------------------- authentication
+
+    def has_auth(self) -> bool:
+        """Whether at least one SMTP credential is defined."""
+        return bool(self.storage.list_auths())
 
     def authenticate(self, server, session, envelope, mechanism, auth_data) -> AuthResult:
         """aiosmtpd authenticator callback (PLAIN and LOGIN)."""
@@ -486,6 +496,20 @@ class NoConnectSMTP(PoubelSMTP):
     greeting_refusal = NOCONNECT_REPLY
 
 
+class AuthSMTP(PoubelSMTP):
+    """Session of the authenticated listener: refused while no credential is defined."""
+
+    async def _handle_client(self) -> None:
+        if not self.event_handler.has_auth():
+            log.warning(
+                "authenticated port: no credential is defined, refusing %s", self._peer_host()
+            )
+            await self.push(NOAUTH_REPLY)
+            self._close_connection()
+            return
+        await super()._handle_client()
+
+
 class HeloErrorSMTP(PoubelSMTP):
     """Session of the ``heloerror`` listener: the greeting is fine, ``EHLO``/``HELO`` fail."""
 
@@ -495,10 +519,12 @@ class HeloErrorSMTP(PoubelSMTP):
 class SmtpServer:
     """Start and stop the SMTP listeners in background threads.
 
-    Besides the main port, two listeners simulate the failures that happen before the client
-    names a recipient: ``smtp_port + 1`` refuses the connection (``noconnect``) and
-    ``smtp_port + 2`` refuses ``EHLO`` and ``HELO`` (``heloerror``). When one of these ports is
-    not available, the main server still starts and a warning says what is disabled.
+    The main port accepts anonymous clients. ``smtp_port + 1`` runs the same server with a
+    mandatory authentication (and refuses every connection while no credential exists). Two
+    more listeners simulate the failures that happen before the client names a recipient:
+    ``smtp_port + 2`` refuses the connection (``noconnect``) and ``smtp_port + 3`` refuses
+    ``EHLO`` and ``HELO`` (``heloerror``). When one of these ports is not available, the main
+    server still starts and a warning says what is disabled.
     """
 
     def __init__(
@@ -516,8 +542,21 @@ class SmtpServer:
             port=config.smtp_port,
             server_hostname=self.handler.hostname,
             ident=f"poubelmail ESMTP {self.handler.hostname}",
+            tls_context=tls_context,
+            require_starttls=False,
+            enable_SMTPUTF8=True,
+            data_size_limit=config.max_size,
+            ready_timeout=10,
+        )
+        self._auth_controller = _PoubelController(
+            self.handler,
+            AuthSMTP,
+            hostname=config.host,
+            port=config.auth_port,
+            server_hostname=self.handler.hostname,
+            ident=f"poubelmail ESMTP {self.handler.hostname}",
             authenticator=self.handler.authenticate,
-            auth_required=config.auth_required,
+            auth_required=True,
             auth_require_tls=False,
             tls_context=tls_context,
             require_starttls=False,
@@ -525,6 +564,8 @@ class SmtpServer:
             data_size_limit=config.max_size,
             ready_timeout=10,
         )
+        #: Whether the authenticated listener (``smtp_port + 1``) is running.
+        self.auth_running = False
         self._failure_controllers: list[tuple[str, int, _PoubelController]] = []
         for name, port, smtp_class in (
             ("noconnect", config.noconnect_port, NoConnectSMTP),
@@ -548,6 +589,22 @@ class SmtpServer:
     def start(self) -> None:
         self._controller.start()
         log.info("SMTP listening on %s:%s", self.config.host, self.config.smtp_port)
+        port = self.config.auth_port
+        if not 0 < port < 65536:
+            log.warning("the authenticated SMTP port is disabled: port %s is not valid", port)
+        else:
+            try:
+                self._auth_controller.start()
+            except Exception as exc:  # the port is busy, or not allowed: not fatal
+                log.warning(
+                    "the authenticated SMTP port is disabled: cannot listen on %s:%s (%s)",
+                    self.config.host,
+                    port,
+                    exc,
+                )
+            else:
+                self.auth_running = True
+                log.info("SMTP with authentication listening on %s:%s", self.config.host, port)
         for name, port, controller in self._failure_controllers:
             if not 0 < port < 65536:
                 log.warning("the %s simulation is disabled: port %s is not valid", name, port)
@@ -567,6 +624,8 @@ class SmtpServer:
             log.info("SMTP %s simulation listening on %s:%s", name, self.config.host, port)
 
     def stop(self) -> None:
+        if self.auth_running:
+            self._auth_controller.stop(no_assert=True)
         for name, _port, controller in self._failure_controllers:
             if name in self.failure_ports:
                 controller.stop(no_assert=True)

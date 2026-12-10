@@ -53,8 +53,6 @@ class ServerConfig:
     max_size: int = DEFAULT_MAX_SIZE
     #: Host name used in the SMTP banner and in the Received header.
     hostname: str | None = None
-    #: Require SMTP authentication (credentials are managed through /api/auths).
-    auth_required: bool = False
     #: Credentials created at startup (username -> password).
     auth_users: dict[str, str] = field(default_factory=dict)
     #: Number of log entries kept in memory (shown in the web UI, ``/api/logs``).
@@ -79,11 +77,16 @@ class ServerConfig:
     spell_languages: tuple[str, ...] = ()
 
     @property
+    def auth_port(self) -> int:
+        """Port of the SMTP server that requires authentication (the main port never does)."""
+        return self.smtp_port + 1
+
+    @property
     def noconnect_port(self) -> int:
         """Port whose connections are refused in the greeting (``SMTPConnectError``)."""
-        return self.smtp_port + 1
+        return self.smtp_port + 2
 
     @property
     def heloerror_port(self) -> int:
         """Port whose ``EHLO`` and ``HELO`` are refused (``SMTPHeloError``)."""
-        return self.smtp_port + 2
+        return self.smtp_port + 3

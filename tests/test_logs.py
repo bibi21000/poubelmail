@@ -239,7 +239,7 @@ class TestWhatIsLogged:
         server = make_server(auth_users={"bob": "secret"})
         client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
         user = unique("nobody")
-        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+        with smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp:
             with pytest.raises(smtplib.SMTPAuthenticationError):
                 smtp.login(user, "wrong")
             smtp.login("bob", "secret")

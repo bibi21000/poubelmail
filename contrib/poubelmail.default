@@ -10,9 +10,12 @@
 # 127.0.0.1 makes the service reachable from this machine only; use 0.0.0.0 to open it.
 #POUBELMAIL_HOST_BIND=127.0.0.1
 #POUBELMAIL_HOST_SMTP_PORT=9025
-# Failure simulation ports: SMTP port + 1 refuses the connection, + 2 refuses EHLO/HELO.
-#POUBELMAIL_HOST_NOCONNECT_PORT=9026
-#POUBELMAIL_HOST_HELOERROR_PORT=9027
+# SMTP with mandatory authentication (container port 9026, SMTP port + 1). It refuses every
+# connection while no credential is defined (POUBELMAIL_AUTH or /api/auths).
+#POUBELMAIL_HOST_AUTH_PORT=9026
+# Failure simulation ports: SMTP port + 2 refuses the connection, + 3 refuses EHLO/HELO.
+#POUBELMAIL_HOST_NOCONNECT_PORT=9027
+#POUBELMAIL_HOST_HELOERROR_PORT=9028
 #POUBELMAIL_HOST_WEB_PORT=9080
 
 # --- Settings forwarded to poubelmail (same names as in `poubelmail --help`) ---------------
@@ -23,6 +26,6 @@
 #POUBELMAIL_LOG_LEVEL=info
 #POUBELMAIL_LOG_BUFFER=2000
 
-# SMTP authentication. Several credentials are separated by spaces.
-#POUBELMAIL_AUTH_REQUIRED=true
+# Credentials of the authenticated SMTP port (the main port, 9025, never asks for a login).
+# Several credentials are separated by spaces. More can be created with /api/auths.
 #POUBELMAIL_AUTH=alice:secret bob:hunter2

@@ -153,10 +153,14 @@ class TestProtocolFidelity:
         assert replies[-2].startswith("250")
         assert replies[-1].startswith("503")
 
-    def test_ehlo_advertises_size_and_auth(self, server):
-        replies = raw_dialog(server.config.smtp_port, "EHLO t", full=True)
-        assert any(r.startswith("250-SIZE 102400") for r in replies)
-        assert any("AUTH" in r for r in replies)
+    def test_ehlo_advertises_size_and_auth_only_on_the_auth_port(self, make_server):
+        server = make_server(auth_users={"bob": "secret"})
+        main = raw_dialog(server.config.smtp_port, "EHLO t", full=True)
+        assert any(r.startswith("250-SIZE 102400") for r in main)
+        assert not any("AUTH" in r for r in main)
+        secured = raw_dialog(server.config.auth_port, "EHLO t", full=True)
+        assert any(r.startswith("250-SIZE 102400") for r in secured)
+        assert any("AUTH" in r for r in secured)
 
     def test_unknown_command(self, server):
         assert raw_dialog(server.config.smtp_port, "FOO")[0].startswith("500")
@@ -343,7 +347,7 @@ class TestConnectionFailures:
             smtp.send_message(make_message(subject="next", to="alice@example.com"))
         assert len(client.list_messages("alice")) == 1
 
-    # ------------------------------------------------------------ noconnect (port + 1)
+    # ------------------------------------------------------------ noconnect (port + 2)
 
     def test_noconnect_port_refuses_the_connection(self, server):
         with pytest.raises(smtplib.SMTPConnectError) as info:
@@ -356,8 +360,8 @@ class TestConnectionFailures:
             with pytest.raises(smtplib.SMTPConnectError):
                 smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
 
-    def test_noconnect_port_is_smtp_port_plus_one(self, server):
-        assert server.config.noconnect_port == server.config.smtp_port + 1
+    def test_noconnect_port_is_smtp_port_plus_two(self, server):
+        assert server.config.noconnect_port == server.config.smtp_port + 2
 
     def test_noconnect_does_not_disturb_the_main_port(self, server, client):
         with pytest.raises(smtplib.SMTPConnectError):
@@ -370,7 +374,7 @@ class TestConnectionFailures:
             smtplib.SMTP("127.0.0.1", server.config.noconnect_port, timeout=5)
         assert any("simulated noconnect: refusing" in m for m in self.warnings(server))
 
-    # ------------------------------------------------------------ heloerror (port + 2)
+    # ------------------------------------------------------------ heloerror (port + 3)
 
     def test_heloerror_port_refuses_ehlo_and_helo(self, server):
         smtp = smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5)  # greeting ok
@@ -386,8 +390,8 @@ class TestConnectionFailures:
             assert smtp.mail("dev@app.test")[0] == 503  # no valid EHLO/HELO: bad sequence
             assert smtp.noop()[0] == 250
 
-    def test_heloerror_port_is_smtp_port_plus_two(self, server):
-        assert server.config.heloerror_port == server.config.smtp_port + 2
+    def test_heloerror_port_is_smtp_port_plus_three(self, server):
+        assert server.config.heloerror_port == server.config.smtp_port + 3
 
     def test_heloerror_does_not_disturb_the_main_port(self, server, client):
         smtp = smtplib.SMTP("127.0.0.1", server.config.heloerror_port, timeout=5)
@@ -410,10 +414,10 @@ class TestConnectionFailures:
 
         base = _free_smtp_port()
         with socket.socket() as blocker:
-            blocker.bind(("127.0.0.1", base + 1))
+            blocker.bind(("127.0.0.1", base + 2))
             blocker.listen()
             server = make_server(smtp_port=base)
-            assert server.smtp.failure_ports == {"heloerror": base + 2}
+            assert server.smtp.failure_ports == {"heloerror": base + 3}
             with smtplib.SMTP("127.0.0.1", base, timeout=5) as smtp:
                 assert smtp.noop()[0] == 250
         assert any("noconnect simulation is disabled" in m for m in self.warnings(server))
@@ -685,8 +689,8 @@ class TestInvalidSyntax:
         assert replies[-1].startswith("503 Error: nested MAIL")
 
     def test_authentication_has_priority_over_syntax_errors(self, make_server):
-        server = make_server(auth_required=True, auth_users={"bob": "secret"})
-        replies = raw_dialog(server.config.smtp_port, "EHLO t", "MAIL FROM:<not valid>")
+        server = make_server(auth_users={"bob": "secret"})
+        replies = raw_dialog(server.config.auth_port, "EHLO t", "MAIL FROM:<not valid>")
         assert replies[-1].startswith("530 5.7.0")
 
     def test_help_still_documents_the_commands(self, server):
@@ -697,22 +701,37 @@ class TestInvalidSyntax:
 
 
 class TestAuthentication:
-    def test_login_is_not_required_by_default(self, smtp, client):
+    """The main port never asks for authentication; port + 1 always does."""
+
+    def test_the_main_port_has_no_authentication(self, smtp, client, server):
+        assert "auth" not in smtp.ehlo()[1].decode().lower()
         smtp.send_message(make_message())
         assert client.list_messages("alice")
 
-    def test_auth_required_rejects_anonymous_mail(self, make_server):
-        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+    def test_the_main_port_ignores_the_credentials(self, make_server):
+        server = make_server(auth_users={"bob": "secret"})
         with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            with pytest.raises(smtplib.SMTPNotSupportedError):
+                smtp.login("bob", "secret")
+            smtp.send_message(make_message())  # anonymous mail is fine
+
+    def test_the_auth_port_is_the_smtp_port_plus_one(self, make_server):
+        server = make_server(auth_users={"bob": "secret"})
+        assert server.config.auth_port == server.config.smtp_port + 1
+        assert server.smtp.auth_running
+
+    def test_auth_port_rejects_anonymous_mail(self, make_server):
+        server = make_server(auth_users={"bob": "secret"})
+        with smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp:
             with pytest.raises(smtplib.SMTPSenderRefused) as info:
                 smtp.send_message(make_message())
             assert info.value.smtp_code == 530
 
     @pytest.mark.parametrize("mechanism", ["PLAIN", "LOGIN"])
     def test_valid_credentials(self, make_server, mechanism):
-        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        server = make_server(auth_users={"bob": "secret"})
         client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
-        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+        with smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp:
             smtp.ehlo()
             smtp.user, smtp.password = "bob", "secret"
             smtp.auth(mechanism, smtp.auth_plain if mechanism == "PLAIN" else smtp.auth_login)
@@ -721,44 +740,72 @@ class TestAuthentication:
         assert message.header("Received").count("ESMTPA") == 1
 
     def test_wrong_password(self, make_server):
-        server = make_server(auth_required=True, auth_users={"bob": "secret"})
+        server = make_server(auth_users={"bob": "secret"})
         with (
-            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp,
             pytest.raises(smtplib.SMTPAuthenticationError) as info,
         ):
             smtp.login("bob", "nope")
         assert info.value.smtp_code == 535
 
-    def test_credentials_created_through_the_api(self, make_server):
-        server = make_server(auth_required=True)
+    def test_every_connection_is_refused_while_no_credential_is_defined(self, make_server):
+        server = make_server()
+        for _ in range(2):
+            with pytest.raises(smtplib.SMTPConnectError) as info:
+                smtplib.SMTP("127.0.0.1", server.config.auth_port, timeout=5)
+            assert info.value.smtp_code == 421
+            assert b"No SMTP credential" in info.value.smtp_error
+        warnings = [e.message for e in server.logs.entries(level="warning")]
+        assert any("no credential is defined" in m for m in warnings)
+
+    def test_credentials_created_through_the_api_open_the_port(self, make_server):
+        server = make_server()
         client = PoubelmailClient(f"http://127.0.0.1:{server.config.web_port}")
-        with (
-            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
-            pytest.raises(smtplib.SMTPAuthenticationError),
-        ):
-            smtp.login("eve", "pw")
+        with pytest.raises(smtplib.SMTPConnectError):
+            smtplib.SMTP("127.0.0.1", server.config.auth_port, timeout=5)
         client.set_auth("eve", "pw")
-        with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+        with smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp:
             smtp.login("eve", "pw")
             smtp.send_message(make_message())
         assert client.list_messages("alice")
-        client.delete_auth("eve")
         with (
-            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
+            smtplib.SMTP("127.0.0.1", server.config.auth_port) as smtp,
             pytest.raises(smtplib.SMTPAuthenticationError),
         ):
-            smtp.login("eve", "pw")
+            smtp.login("eve", "bad")
+        client.delete_auth("eve")  # no credential left: the port is closed again
+        with pytest.raises(smtplib.SMTPConnectError):
+            smtplib.SMTP("127.0.0.1", server.config.auth_port, timeout=5)
 
-    def test_optional_auth_still_validates_credentials(self, make_server):
-        server = make_server(auth_users={"bob": "secret"})
+    def test_the_main_port_is_not_affected_by_the_auth_port(self, make_server):
+        server = make_server()
+        with pytest.raises(smtplib.SMTPConnectError):
+            smtplib.SMTP("127.0.0.1", server.config.auth_port, timeout=5)
         with smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp:
+            smtp.send_message(make_message())
+
+    def test_a_busy_auth_port_disables_only_that_listener(self, make_server):
+        from poubelmail_client.pytest_plugin import _free_smtp_port
+
+        base = _free_smtp_port()
+        with socket.socket() as blocker:
+            blocker.bind(("127.0.0.1", base + 1))
+            blocker.listen()
+            server = make_server(smtp_port=base, auth_users={"bob": "secret"})
+            assert not server.smtp.auth_running
+            with smtplib.SMTP("127.0.0.1", base, timeout=5) as smtp:
+                assert smtp.noop()[0] == 250
+
+    def test_starttls_is_offered_on_the_auth_port(self, make_server, tls_files):
+        cert, key = tls_files
+        server = make_server(tls_cert=cert, tls_key=key, auth_users={"bob": "secret"})
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        with smtplib.SMTP("127.0.0.1", server.config.auth_port, timeout=10) as smtp:
+            smtp.starttls(context=context)
             smtp.login("bob", "secret")
             smtp.send_message(make_message())
-        with (
-            smtplib.SMTP("127.0.0.1", server.config.smtp_port) as smtp,
-            pytest.raises(smtplib.SMTPAuthenticationError),
-        ):
-            smtp.login("bob", "wrong")
 
 
 @pytest.fixture
@@ -797,6 +844,7 @@ class TestInternals:
     def test_an_out_of_range_failure_port_is_disabled(self, make_server):
         server = make_server(smtp_port=65535)
         assert server.smtp.failure_ports == {}
+        assert not server.smtp.auth_running
 
     def test_make_server_retries_when_the_picked_port_is_taken(self, make_server, monkeypatch):
         import conftest

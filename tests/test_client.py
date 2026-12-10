@@ -302,8 +302,9 @@ class TestConnectionErrors:
 
 
 def test_the_fixture_exposes_the_failure_ports(poubelmail_server):
-    assert poubelmail_server.noconnect_port == poubelmail_server.smtp_port + 1
-    assert poubelmail_server.heloerror_port == poubelmail_server.smtp_port + 2
+    assert poubelmail_server.auth_port == poubelmail_server.smtp_port + 1
+    assert poubelmail_server.noconnect_port == poubelmail_server.smtp_port + 2
+    assert poubelmail_server.heloerror_port == poubelmail_server.smtp_port + 3
 
 
 class TestSmallBehaviours:
@@ -351,5 +352,5 @@ class TestPluginInProcess:
 
     def test_free_smtp_port_gives_up_when_no_port_is_suitable(self, monkeypatch):
         monkeypatch.setattr(pytest_plugin, "_free_port", lambda: 65001)
-        with pytest.raises(RuntimeError, match="three consecutive free ports"):
+        with pytest.raises(RuntimeError, match="four consecutive free ports"):
             pytest_plugin._free_smtp_port()

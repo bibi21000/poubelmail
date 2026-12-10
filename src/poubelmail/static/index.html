@@ -536,10 +536,12 @@ $("user-form").onsubmit = async (event) => {
 // ---- SMTP credentials ----
 async function loadAuths() {
   const data = await api("/api/auths");
-  $("auths-mode").innerHTML = (data.auth_required
-    ? '<span class="pill on">required</span> Clients must authenticate before sending.'
-    : '<span class="pill off">optional</span> Clients may send without authenticating; credentials they present are checked.')
-    + " This mode is set when the server starts (<code>--auth-required</code>).";
+  $("auths-mode").innerHTML = (data.auth_defined
+    ? '<span class="pill on">port ' + data.auth_port + '</span> SMTP port ' + data.auth_port
+      + ' accepts only authenticated clients, with the credentials below.'
+    : '<span class="pill off">port ' + data.auth_port + ' closed</span> SMTP port ' + data.auth_port
+      + ' refuses every connection until a credential exists.')
+    + " The main SMTP port does not use authentication.";
   $("auths-list").innerHTML = data.auths.length
     ? '<table class="auths">' + data.auths.map((a) =>
         `<tr><td><strong>${esc(a.username)}</strong><div class="meta">created ${fmtDate(a.created_at)}</div></td>

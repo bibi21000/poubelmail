@@ -52,8 +52,9 @@ ENV POUBELMAIL_HOST=0.0.0.0 \
 
 USER poubelmail
 VOLUME ["/data"]
-# 9025 SMTP, 9026 SMTP simulating a refused connection, 9027 SMTP simulating a refused EHLO, 9080 web.
-EXPOSE 9025 9026 9027 9080
+# 9025 SMTP, 9026 SMTP with mandatory authentication, 9027 SMTP simulating a refused connection,
+# 9028 SMTP simulating a refused EHLO, 9080 web.
+EXPOSE 9025 9026 9027 9028 9080
 
 HEALTHCHECK --interval=90s --timeout=15s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ['POUBELMAIL_WEB_PORT'], timeout=3)"]
