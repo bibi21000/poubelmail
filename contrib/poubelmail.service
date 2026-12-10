@@ -32,6 +32,7 @@ ExecStart=/usr/bin/docker run --rm --name poubelmail \
     -e POUBELMAIL_RETENTION_DAYS \
     -e POUBELMAIL_MAX_MESSAGES \
     -e POUBELMAIL_HOSTNAME \
+    -e POUBELMAIL_QUALITY_DNS \
     -e POUBELMAIL_AUTH \
     -e POUBELMAIL_LOG_LEVEL \
     -e POUBELMAIL_LOG_BUFFER \

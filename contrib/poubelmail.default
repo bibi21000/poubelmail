@@ -23,6 +23,9 @@
 #POUBELMAIL_RETENTION_DAYS=30
 #POUBELMAIL_MAX_MESSAGES=200
 #POUBELMAIL_HOSTNAME=poubelmail.local
+# Run the DNS-based quality checks (SPF, DMARC, DKIM keys, MX, PTR, ARC keys) by default.
+# The container needs to reach a DNS resolver.
+#POUBELMAIL_QUALITY_DNS=true
 #POUBELMAIL_LOG_LEVEL=info
 #POUBELMAIL_LOG_BUFFER=2000
 

@@ -58,7 +58,9 @@ provider requirement), **minor** (weak signal), **info** (good to know).
 
 poubelmail works **offline** by default: the DNS checks are skipped (and a single `info`
 finding says so). Enable them with `--quality-dns` (or `?dns=1`) after
-`pip install 'poubelmail[quality-dns]'`.
+`pip install 'poubelmail[quality-dns]'`. With Docker the image already contains dnspython:
+`docker run -e POUBELMAIL_QUALITY_DNS=true ...` (the container needs to reach a DNS resolver).
+A mailbox can also turn it on alone (`dns` in its quality settings, `?dns=1` per request).
 
 ## Sections of checks
 

@@ -12,7 +12,7 @@ WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
 # "spelling" brings pyspellchecker and "pdf" reportlab (pure Python / wheels: no build tools).
-RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server,spelling,pdf]"
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server,quality-dns,spelling,pdf]"
 # Fail the build if the web UI assets are missing from the wheel.
 RUN python -c "import glob, zipfile; w = zipfile.ZipFile(glob.glob('/wheels/poubelmail-*.whl')[0]).namelist(); \
 missing = [f for f in ('index.html', 'logo.png', 'favicon.ico', 'favicon.png', 'apple-touch-icon.png') \
@@ -36,7 +36,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /wheels /wheels
-RUN pip install --no-cache-dir --no-index --find-links /wheels "poubelmail[server,spelling,pdf]" \
+RUN pip install --no-cache-dir --no-index --find-links /wheels "poubelmail[server,quality-dns,spelling,pdf]" \
     && rm -rf /wheels
 # Keep only the dictionaries of SPELL_LANGUAGES (fails the build if one does not exist).
 RUN python -m poubelmail.quality.spelling "${SPELL_LANGUAGES}"
