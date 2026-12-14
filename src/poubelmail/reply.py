@@ -93,8 +93,18 @@ def unavailable_reason(config: ServerConfig) -> str | None:
     return None
 
 
-def skip_reason(message: StoredMessage, parsed: ParsedMessage, own_address: str) -> str | None:
-    """Why ``message`` must not be answered (``None``: it can be)."""
+def skip_reason(
+    message: StoredMessage,
+    parsed: ParsedMessage,
+    own_address: str,
+    ignore_auto_submitted: bool = False,
+) -> str | None:
+    """Why ``message`` must not be answered (``None``: it can be).
+
+    With ``ignore_auto_submitted`` the ``Auto-Submitted`` header no longer prevents the reply,
+    except for ``auto-replied``: the replies of poubelmail and of other servers are still never
+    answered, so the option cannot create a loop.
+    """
     if message.kind != "message":
         return "not a delivered message"
     if not message.mail_from:
@@ -108,8 +118,12 @@ def skip_reason(message: StoredMessage, parsed: ParsedMessage, own_address: str)
     if address.lower() == own_address.lower():
         return "the message comes from the reply address itself"
     for name, value in parsed.headers:
-        if name.lower() == "auto-submitted" and value.strip().lower() != "no":
-            return f"automatic message (Auto-Submitted: {value.strip()})"
+        if name.lower() != "auto-submitted":
+            continue
+        kind = value.strip().lower()
+        if kind == "no" or (ignore_auto_submitted and kind != "auto-replied"):
+            continue
+        return f"automatic message (Auto-Submitted: {value.strip()})"
     return None
 
 
@@ -232,7 +246,12 @@ class ReplyService:
             return False
         parsed = parse_message(message.raw)
         recipient = parseaddr(message.mail_from)[1]
-        reason = skip_reason(message, parsed, self.from_address)
+        reason = skip_reason(
+            message,
+            parsed,
+            self.from_address,
+            ignore_auto_submitted=self.config.reply_ignore_auto_submitted,
+        )
         if reason is None and self._rate_limited(recipient):
             reason = f"rate limit reached for <{recipient}> ({RATE_LIMIT[0]} per hour)"
         if reason is not None:

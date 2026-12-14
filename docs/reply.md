@@ -34,6 +34,7 @@ dnspython. `GET /health` shows `"reply_available"`.
 | `--reply-security none\|starttls\|ssl` (`POUBELMAIL_REPLY_SECURITY`) | `starttls` (default) encrypts when the relay offers it and checks its certificate; `ssl` is implicit TLS |
 | `--reply-user`, `--reply-password` (`POUBELMAIL_REPLY_USER`, `POUBELMAIL_REPLY_PASSWORD`) | login of the relay |
 | `--reply-from ADDRESS` (`POUBELMAIL_REPLY_FROM`) | sender of the replies (default `poubelmail@<hostname>`) |
+| `--reply-ignore-auto-submitted` (`POUBELMAIL_REPLY_IGNORE_AUTO_SUBMITTED`) | also answer messages marked `Auto-Submitted` (see below) |
 
 Without `--reply-relay` the reply goes straight to the MX servers of the sender's domain, on
 port 25 (needs dnspython: `pip install 'poubelmail[quality-dns]'`). Many networks block outgoing
@@ -58,7 +59,12 @@ A message is **not** answered when:
 - its sender is empty (`MAIL FROM:<>`: bounces and automatic messages), invalid, `mailer-daemon`
   or `postmaster`, or the reply address itself;
 - it carries `Auto-Submitted` with any value other than `no`: two servers (or two mailboxes with
-  the option) can never answer each other in a loop;
+  the option) can never answer each other in a loop. Applications often add `Auto-Submitted:
+  auto-generated` to their notifications: the log then says `no PDF reply for message N of
+  <box>: automatic message (Auto-Submitted: auto-generated)`. Start the server with
+  `--reply-ignore-auto-submitted` to answer those messages too. Messages marked `auto-replied`
+  (the replies of poubelmail and of other servers) are still never answered, so the option cannot
+  create a loop;
 - the same sender has already received 20 replies in the last hour.
 
 Replies are sent from a background queue, so a slow or broken relay never delays the SMTP

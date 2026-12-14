@@ -73,6 +73,9 @@ class ServerConfig:
     reply_password: str | None = None
     #: Encryption of the connection to the relay: ``none``, ``starttls`` or ``ssl``.
     reply_security: str = "starttls"
+    #: Also answer messages marked ``Auto-Submitted`` (other than ``auto-replied``, which is
+    #: always skipped so that two servers can never answer each other in a loop).
+    reply_ignore_auto_submitted: bool = False
     #: Languages of the spell check of the quality analysis (empty: the environment, then fr,en,de).
     spell_languages: tuple[str, ...] = ()
 

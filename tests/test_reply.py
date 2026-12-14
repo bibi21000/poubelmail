@@ -207,6 +207,16 @@ class TestSkipReason:
         parsed = parsed_with(("Auto-Submitted", value))
         assert "automatic message" in skip_reason(stored(), parsed, self.OWN)
 
+    @pytest.mark.parametrize("value", ["auto-generated", "Auto-Notified"])
+    def test_ignore_auto_submitted_answers_automatic_messages(self, value):
+        parsed = parsed_with(("Auto-Submitted", value))
+        assert skip_reason(stored(), parsed, self.OWN, ignore_auto_submitted=True) is None
+
+    def test_ignore_auto_submitted_never_answers_replies(self):
+        parsed = parsed_with(("Auto-Submitted", "auto-replied"))
+        reason = skip_reason(stored(), parsed, self.OWN, ignore_auto_submitted=True)
+        assert "automatic message" in reason
+
     def test_auto_submitted_no_is_a_human_message(self):
         parsed = parsed_with(("Auto-Submitted", " No "))
         assert skip_reason(stored(), parsed, self.OWN) is None
@@ -361,6 +371,36 @@ class TestNoLoops:
         reply_server.replies.wait_idle()
         assert sink.messages == []
         assert client_of(reply_server).replies()[0]["status"] == "skipped"
+
+    def test_automatic_message_answered_with_the_option(self, make_server, sink):
+        server = make_server(
+            reply_relay=f"127.0.0.1:{sink.port}",
+            reply_security="none",
+            reply_from="reply@poubelmail.test",
+            reply_ignore_auto_submitted=True,
+        )
+        client_of(server).create_user("alice", reply=True)
+        message = make_message()
+        message["Auto-Submitted"] = "auto-generated"
+        send_raw(server, "dev@app.test", message.as_bytes())
+        server.replies.wait_idle()
+        assert len(sink.messages) == 1
+        assert client_of(server).replies()[0]["status"] == "sent"
+
+    def test_replies_are_still_skipped_with_the_option(self, make_server, sink):
+        server = make_server(
+            reply_relay=f"127.0.0.1:{sink.port}",
+            reply_security="none",
+            reply_from="reply@poubelmail.test",
+            reply_ignore_auto_submitted=True,
+        )
+        client_of(server).create_user("alice", reply=True)
+        message = make_message()
+        message["Auto-Submitted"] = "auto-replied"
+        send_raw(server, "dev@app.test", message.as_bytes())
+        server.replies.wait_idle()
+        assert sink.messages == []
+        assert client_of(server).replies()[0]["status"] == "skipped"
 
     def test_two_servers_answering_each_other_stop_after_one_reply(self, make_server):
         # The relay is poubelmail itself: its own reply comes back to a mailbox with the option.

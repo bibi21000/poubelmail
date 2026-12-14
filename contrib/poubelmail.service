@@ -45,6 +45,7 @@ ExecStart=/usr/bin/docker run --rm --name poubelmail \
     -e POUBELMAIL_REPLY_USER \
     -e POUBELMAIL_REPLY_PASSWORD \
     -e POUBELMAIL_REPLY_SECURITY \
+    -e POUBELMAIL_REPLY_IGNORE_AUTO_SUBMITTED \
     -e POUBELMAIL_PDF_FONT_DIR \
     ${POUBELMAIL_IMAGE}
 ExecStop=/usr/bin/docker stop --time 20 poubelmail

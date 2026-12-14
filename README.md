@@ -194,6 +194,7 @@ Every option is also available as an environment variable (useful with Docker).
 | `--reply-security` | `POUBELMAIL_REPLY_SECURITY` | `starttls` | Encryption towards the relay: `none`, `starttls`, `ssl` |
 | `--reply-user`, `--reply-password` | `POUBELMAIL_REPLY_USER`, `POUBELMAIL_REPLY_PASSWORD` | none | Login of the relay |
 | `--reply-from` | `POUBELMAIL_REPLY_FROM` | `poubelmail@<hostname>` | Sender address of the PDF replies |
+| `--reply-ignore-auto-submitted` | `POUBELMAIL_REPLY_IGNORE_AUTO_SUBMITTED` | off | Also answer messages marked `Auto-Submitted` (`auto-generated`...); `auto-replied` is still never answered |
 
 `--auth-required` is obsolete and ignored: the main SMTP port never requires authentication, port + 1 always does.
 `POUBELMAIL_PDF_FONT_DIR` adds a directory searched for the fonts of the PDF export.

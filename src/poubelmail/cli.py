@@ -309,6 +309,14 @@ class Server:
     help="Encryption towards the relay: starttls (used when the relay offers it), ssl "
     "(implicit TLS) or none.",
 )
+@click.option(
+    "--reply-ignore-auto-submitted/--no-reply-ignore-auto-submitted",
+    default=False,
+    show_default=True,
+    envvar="POUBELMAIL_REPLY_IGNORE_AUTO_SUBMITTED",
+    help="Also send the PDF reply to messages marked 'Auto-Submitted' (auto-generated...). "
+    "'auto-replied' messages are still never answered, so replies cannot loop.",
+)
 @click.version_option(__version__, prog_name="poubelmail")
 def cli(
     host,
@@ -333,6 +341,7 @@ def cli(
     reply_user,
     reply_password,
     reply_security,
+    reply_ignore_auto_submitted,
 ) -> None:
     """Run poubelmail: a local disposable mailbox server for testing email sending.
 
@@ -383,6 +392,7 @@ def cli(
         reply_user=reply_user,
         reply_password=reply_password,
         reply_security=reply_security.lower(),
+        reply_ignore_auto_submitted=reply_ignore_auto_submitted,
     )
     try:
         spelling.configure(config.spell_languages or None)

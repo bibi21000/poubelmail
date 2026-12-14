@@ -64,5 +64,5 @@ HEALTHCHECK --interval=90s --timeout=15s --start-period=10s --retries=3 \
 # Every option can be given as a command line argument or as a POUBELMAIL_* variable, including
 # the STARTTLS files (POUBELMAIL_TLS_CERT / _KEY, paths inside the container), the quality
 # plugins (POUBELMAIL_QUALITY_PLUGINS), the DNS checks (POUBELMAIL_QUALITY_DNS) and the PDF reply
-# relay (POUBELMAIL_REPLY_RELAY / _FROM / _USER / _PASSWORD / _SECURITY).
+# relay (POUBELMAIL_REPLY_RELAY / _FROM / _USER / _PASSWORD / _SECURITY / _IGNORE_AUTO_SUBMITTED).
 ENTRYPOINT ["poubelmail"]

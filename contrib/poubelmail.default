@@ -52,6 +52,9 @@
 #POUBELMAIL_REPLY_PASSWORD=change-me
 # Sender of the replies (default: poubelmail@<hostname>).
 #POUBELMAIL_REPLY_FROM=tests@example.com
+# Also answer the messages marked "Auto-Submitted: auto-generated" (notifications of many
+# applications). Without it they are skipped. "auto-replied" messages are never answered.
+#POUBELMAIL_REPLY_IGNORE_AUTO_SUBMITTED=true
 # Extra directory searched for the fonts of the PDF export (path inside the container).
 #POUBELMAIL_PDF_FONT_DIR=/data/fonts
 
