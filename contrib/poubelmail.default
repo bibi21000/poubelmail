@@ -29,6 +29,32 @@
 #POUBELMAIL_LOG_LEVEL=info
 #POUBELMAIL_LOG_BUFFER=2000
 
+# --- STARTTLS ------------------------------------------------------------------------------
+# PEM files, as paths INSIDE the container (both are needed). The service mounts only the
+# data volume: put the files in it (e.g. /data/cert.pem) or add a -v to the unit.
+#POUBELMAIL_TLS_CERT=/data/cert.pem
+#POUBELMAIL_TLS_KEY=/data/key.pem
+
+# --- Quality analysis -----------------------------------------------------------------------
+# Languages of the spell check, comma or space separated. Only the dictionaries built into
+# the image (build argument SPELL_LANGUAGES) are available: this selects a subset of them.
+#POUBELMAIL_SPELL_LANGUAGES=fr,en,de
+# Python modules registering quality checks or provider profiles, space separated. They must
+# be installed in the image.
+#POUBELMAIL_QUALITY_PLUGINS=mycompany.checks
+
+# --- Reply option: PDF of each message sent back to its sender (docs/reply.md) --------------
+# Relay used for the replies, host[:port] (default port: 587 starttls, 465 ssl, 25 none).
+# Without a relay the replies go straight to the MX of the sender (many networks block it).
+#POUBELMAIL_REPLY_RELAY=smtp.example.com:587
+#POUBELMAIL_REPLY_SECURITY=starttls
+#POUBELMAIL_REPLY_USER=bot
+#POUBELMAIL_REPLY_PASSWORD=change-me
+# Sender of the replies (default: poubelmail@<hostname>).
+#POUBELMAIL_REPLY_FROM=tests@example.com
+# Extra directory searched for the fonts of the PDF export (path inside the container).
+#POUBELMAIL_PDF_FONT_DIR=/data/fonts
+
 # Credentials of the authenticated SMTP port (the main port, 9025, never asks for a login).
 # Several credentials are separated by spaces. More can be created with /api/auths.
 #POUBELMAIL_AUTH=alice:secret bob:hunter2

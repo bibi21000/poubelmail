@@ -11,7 +11,8 @@ FROM python:3.13-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-# "spelling" brings pyspellchecker and "pdf" reportlab (pure Python / wheels: no build tools).
+# "quality-dns" brings dnspython (DNS checks, direct delivery of the PDF replies), "spelling"
+# pyspellchecker and "pdf" reportlab (pure Python / wheels: no build tools).
 RUN pip wheel --no-cache-dir --wheel-dir /wheels ".[server,quality-dns,spelling,pdf]"
 # Fail the build if the web UI assets are missing from the wheel.
 RUN python -c "import glob, zipfile; w = zipfile.ZipFile(glob.glob('/wheels/poubelmail-*.whl')[0]).namelist(); \
@@ -30,7 +31,8 @@ RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin poub
     && mkdir /data \
     && chown poubelmail:poubelmail /data
 
-# DejaVu fonts: the PDF export prints accents, Greek and Cyrillic correctly with them.
+# DejaVu fonts: the PDF export prints accents, Greek and Cyrillic correctly with them
+# (POUBELMAIL_PDF_FONT_DIR adds another directory to look into).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
@@ -59,5 +61,8 @@ EXPOSE 9025 9026 9027 9028 9080
 HEALTHCHECK --interval=90s --timeout=15s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ['POUBELMAIL_WEB_PORT'], timeout=3)"]
 
-# Every option can be given as a command line argument or as a POUBELMAIL_* variable.
+# Every option can be given as a command line argument or as a POUBELMAIL_* variable, including
+# the STARTTLS files (POUBELMAIL_TLS_CERT / _KEY, paths inside the container), the quality
+# plugins (POUBELMAIL_QUALITY_PLUGINS), the DNS checks (POUBELMAIL_QUALITY_DNS) and the PDF reply
+# relay (POUBELMAIL_REPLY_RELAY / _FROM / _USER / _PASSWORD / _SECURITY).
 ENTRYPOINT ["poubelmail"]

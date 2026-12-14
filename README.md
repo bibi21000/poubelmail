@@ -18,7 +18,7 @@ your own machine or on a trusted network.
 ## Features
 
 - **Faithful SMTP** (built on [aiosmtpd](https://aiosmtpd.readthedocs.io/)): ESMTP, `SIZE`, `8BITMIME`,
-  `SMTPUTF8`, `AUTH PLAIN/LOGIN`, optional `STARTTLS`, null sender `MAIL FROM:<>`, `RSET`, `NOOP`, `VRFY`,
+  `SMTPUTF8`, `AUTH PLAIN/LOGIN` (on its own port), optional `STARTTLS`, null sender `MAIL FROM:<>`, `RSET`, `NOOP`, `VRFY`,
   RFC 5321 reply codes, `Return-Path` and `Received` headers added at delivery.
 - **Strict address syntax**: invalid addresses are refused with `501` and the reason, like a real server does
   (see [Invalid addresses](#invalid-addresses)).
@@ -30,7 +30,13 @@ your own machine or on a trusted network.
 - **Retention**: messages are deleted after 30 days (default) and the total is capped at 200 (default).
   Storage is a SQLite database.
 - **Per-user size limit** (100 KiB by default), created through the API.
-- **Optional SMTP authentication**, credentials managed through the API.
+- **SMTP authentication on a dedicated port** (SMTP port + 1, `9026` by default): the main port never asks for a
+  login. Credentials are managed through the API or `--auth` (see [docs/smtp.md](docs/smtp.md)).
+- **Quality analysis** of every message: deliverability score out of 100, findings and recommendations per provider
+  (Gmail, iCloud, Outlook, Yahoo...), optional DNS checks (SPF, DMARC, DKIM, MX, PTR, ARC), spell check in several
+  languages and custom checks through plugins (see [docs/quality.md](docs/quality.md)).
+- **PDF export** of one or several messages, with the quality report (see [docs/pdf.md](docs/pdf.md)).
+- **Reply option**: a mailbox can email the PDF of each message back to its sender (see [docs/reply.md](docs/reply.md)).
 - **Web UI** (port 9080): mailboxes, messages, HTML/text/headers/raw views, attachments, the management of
   the SMTP credentials ("SMTP auth" button) and the **server logs** ("Logs" button: SMTP connections and
   commands, stored and refused messages, filter by level and text, live view).
@@ -61,24 +67,24 @@ These simulations check how your application copes with each `smtplib` exception
 | `dataerror` | accepts `RCPT TO`, then refuses the message after `DATA`: `554 5.6.0`, or the code that follows (`dataerror451` → `451`, 400 to 599) | `SMTPDataError` |
 
 **By port**: the greeting and `EHLO` come before the client names any recipient, so a recipient cannot trigger
-them. Two more listeners, always on the SMTP port **+ 1** and **+ 2** (`9026` and `9027` by default), do it for
-every connection they receive:
+them. Two more listeners, always on the SMTP port **+ 2** and **+ 3** (`9027` and `9028` by default), do it for
+every connection they receive (the port **+ 1**, `9026`, is the one that requires authentication):
 
 | Port | What the server does | `smtplib` exception on the client |
 | --- | --- | --- |
-| SMTP port + 1 (`noconnect`) | replies `421 4.3.2` instead of the `220` greeting, and closes the connection | `SMTPConnectError` |
-| SMTP port + 2 (`heloerror`) | accepts the connection, then refuses `EHLO` and `HELO` with `550 5.7.1` | `SMTPHeloError` |
+| SMTP port + 2 (`noconnect`) | replies `421 4.3.2` instead of the `220` greeting, and closes the connection | `SMTPConnectError` |
+| SMTP port + 3 (`heloerror`) | accepts the connection, then refuses `EHLO` and `HELO` with `550 5.7.1` | `SMTPHeloError` |
 
 ```python
 with pytest.raises(smtplib.SMTPConnectError):
-    smtplib.SMTP("localhost", 9026)
+    smtplib.SMTP("localhost", 9027)
 
-with smtplib.SMTP("localhost", 9027) as smtp, pytest.raises(smtplib.SMTPHeloError):
+with smtplib.SMTP("localhost", 9028) as smtp, pytest.raises(smtplib.SMTPHeloError):
     smtp.send_message(msg)          # sends EHLO, then HELO: both are refused
 ```
 
-The `poubelmail_server` pytest fixture has `noconnect_port` and `heloerror_port`. If one of these ports is already
-used, the server still starts, the other simulation keeps working, and a warning in the logs says which one is off.
+The `poubelmail_server` pytest fixture has `auth_port`, `noconnect_port` and `heloerror_port`. If one of these ports is already
+used, the server still starts, the other listeners keep working, and a warning in the logs says which one is off.
 
 Things to know:
 
@@ -125,12 +131,20 @@ pip install 'poubelmail[server]'      # server + client
 pip install poubelmail                # client library and pytest plugin only
 ```
 
+Optional extras, to add to `server` (`pip install 'poubelmail[server,pdf,quality-dns,spelling]'`):
+
+| Extra | Brings | Needed for |
+| --- | --- | --- |
+| `quality-dns` | `dnspython` | DNS-based quality checks, direct delivery of the PDF replies |
+| `spelling` | `pyspellchecker` | spell check of the quality analysis |
+| `pdf` | `reportlab` | PDF export and the reply option |
+
 Or use the Docker image: see [docs/docker.md](docs/docker.md).
 
 ## Quick start
 
 ```console
-poubelmail                            # SMTP on 127.0.0.1:9025, web UI on http://127.0.0.1:9080
+poubelmail                            # SMTP on 127.0.0.1:9025 (+ 9026 auth, 9027 and 9028 failures), web UI on http://127.0.0.1:9080
 ```
 
 Send a mail from Python:
@@ -169,11 +183,20 @@ Every option is also available as an environment variable (useful with Docker).
 | `--max-messages` | `POUBELMAIL_MAX_MESSAGES` | `200` | Maximum stored messages (`0` = unlimited) |
 | `--max-size` | `POUBELMAIL_MAX_SIZE` | `100k` | Default maximum message size (`100k`, `1M`, bytes) |
 | `--hostname` | `POUBELMAIL_HOSTNAME` | machine name | Name used in the SMTP banner |
-| `--auth-required / --no-auth-required` | `POUBELMAIL_AUTH_REQUIRED` | off | Require SMTP authentication |
-| `--auth user:password` | `POUBELMAIL_AUTH` | none | SMTP credentials (repeatable; space separated in the variable) |
+| `--auth user:password` | `POUBELMAIL_AUTH` | none | Credentials of the authenticated SMTP port, SMTP port + 1 (repeatable; space separated in the variable) |
 | `--tls-cert`, `--tls-key` | `POUBELMAIL_TLS_CERT`, `POUBELMAIL_TLS_KEY` | none | PEM files; enables `STARTTLS` |
 | `--log-level` | `POUBELMAIL_LOG_LEVEL` | `info` | Console verbosity: `debug`, `info`, `warning`, `error` |
 | `--log-buffer` | `POUBELMAIL_LOG_BUFFER` | `2000` | Log entries kept in memory for the web UI and `/api/logs` |
+| `--quality-dns / --no-quality-dns` | `POUBELMAIL_QUALITY_DNS` | off | Run the DNS-based quality checks by default (needs `quality-dns`) |
+| `--quality-plugin MODULE` | `POUBELMAIL_QUALITY_PLUGINS` | none | Module registering quality checks or provider profiles (repeatable; space separated in the variable) |
+| `--spell-languages` | `POUBELMAIL_SPELL_LANGUAGES` | `fr,en,de` | Languages of the spell check (comma or space separated, `pyspellchecker` codes) |
+| `--reply-relay HOST[:PORT]` | `POUBELMAIL_REPLY_RELAY` | none | SMTP relay sending the PDF replies (without it: direct delivery to the MX of the sender) |
+| `--reply-security` | `POUBELMAIL_REPLY_SECURITY` | `starttls` | Encryption towards the relay: `none`, `starttls`, `ssl` |
+| `--reply-user`, `--reply-password` | `POUBELMAIL_REPLY_USER`, `POUBELMAIL_REPLY_PASSWORD` | none | Login of the relay |
+| `--reply-from` | `POUBELMAIL_REPLY_FROM` | `poubelmail@<hostname>` | Sender address of the PDF replies |
+
+`--auth-required` is obsolete and ignored: the main SMTP port never requires authentication, port + 1 always does.
+`POUBELMAIL_PDF_FONT_DIR` adds a directory searched for the fonts of the PDF export.
 
 Run `poubelmail --help` for the full help.
 
@@ -197,6 +220,10 @@ See [docs/api.md](docs/api.md#python-client) for the client library and the fixt
 ## Documentation
 
 - [docs/api.md](docs/api.md): REST API and Python client
+- [docs/smtp.md](docs/smtp.md): the SMTP ports (main, authenticated, failure simulations)
+- [docs/quality.md](docs/quality.md): quality analysis, providers, plugins
+- [docs/pdf.md](docs/pdf.md): PDF export
+- [docs/reply.md](docs/reply.md): reply option (PDF sent back to the sender)
 - [docs/docker.md](docs/docker.md): Docker image and systemd service
 
 ## Development
